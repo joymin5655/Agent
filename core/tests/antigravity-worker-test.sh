@@ -200,6 +200,23 @@ printf 'x' | ANTIGRAVITY_TIERS_FILE="$TMP/badmodel.json" bash "$WORKER" --tier t
 check "invalid-model-id-exits-2" 2 $?
 
 echo
+echo "=== (c2) model id shape: new gemini-<ver>-<name>-<effort> ids ==="
+for m in gemini-4-hydrogen-low gemini-4-hydrogen-medium gemini-4-hydrogen-high gemini-4-hydrogen-xhigh gemini-3.8-flash-medium; do
+  printf '{ "model": "%s", "tiers": { "MID": [] } }\n' "$m" > "$TMP/shape.json"
+  : > "$RECORD"
+  printf 'x' | ANTIGRAVITY_TIERS_FILE="$TMP/shape.json" bash "$WORKER" --tier mid >/dev/null 2>&1
+  check "model-shape-accepts-$m" 0 $?
+  grep -q -- "--model $m" "$RECORD"; check "model-shape-passes-$m-to-agy" 0 $?
+done
+for m in gemini-4-hydrogen-ultra Gemini-4-hydrogen-high 'gemini-4-hydrogen-high;rm' gemini--high 'gemini-4-hydrogen high' ''; do
+  jq -n --arg m "$m" '{model:$m, tiers:{MID:[]}}' > "$TMP/shape.json"
+  : > "$RECORD"
+  printf 'x' | ANTIGRAVITY_TIERS_FILE="$TMP/shape.json" bash "$WORKER" --tier mid >/dev/null 2>&1
+  check "model-shape-rejects-[$m]" 2 $?
+  [[ ! -s "$RECORD" ]]; check "model-shape-rejects-[$m]-agy-not-invoked" 0 $?
+done
+
+echo
 echo "=== (d) sandbox fail-closed when sandbox-exec absent ==="
 # Build a curated PATH: everything the worker needs EXCEPT sandbox-exec (which
 # lives in /usr/bin alongside mktemp, so it can't be excluded by dropping a
