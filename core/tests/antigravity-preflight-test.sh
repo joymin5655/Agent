@@ -123,11 +123,18 @@ printf '%s' "$int_out" | grep -q 'probe exited 2'; check "argon-tiers-file-prefl
 
 echo
 echo "=== integration: REAL worker, model id shape (gemini-<ver>-<name>-<effort>) ==="
-for m in gemini-4-hydrogen-low gemini-4-hydrogen-medium gemini-4-hydrogen-high gemini-4-hydrogen-xhigh; do
-  jq -n --arg m "$m" '{model:$m, tiers:{MID:[]}}' > "$TMP/shape-tiers.json"
-  PATH="$INT_BIN:$PATH" ANTIGRAVITY_TIERS_FILE="$TMP/shape-tiers.json" AGENT_BACKENDS_FILE="$REG" bash "$PROBE" gemini >/dev/null 2>&1
-  check "model-shape-accepts-$m-0" 0 $?
-done
+# The accept path runs the real worker to exit 0, and the worker fails closed (exit 7) where
+# sandbox-exec is absent (e.g. Linux CI). The accepted shapes are covered there by the
+# model-shape tests in antigravity-worker-test.sh, which stub sandbox-exec.
+if command -v sandbox-exec >/dev/null 2>&1; then
+  for m in gemini-4-hydrogen-low gemini-4-hydrogen-medium gemini-4-hydrogen-high gemini-4-hydrogen-xhigh; do
+    jq -n --arg m "$m" '{model:$m, tiers:{MID:[]}}' > "$TMP/shape-tiers.json"
+    PATH="$INT_BIN:$PATH" ANTIGRAVITY_TIERS_FILE="$TMP/shape-tiers.json" AGENT_BACKENDS_FILE="$REG" bash "$PROBE" gemini >/dev/null 2>&1
+    check "model-shape-accepts-$m-0" 0 $?
+  done
+else
+  echo "  skip [model-shape-accepts] sandbox-exec not available; covered by antigravity-worker-test.sh"
+fi
 for m in gemini-4-hydrogen-ultra Gemini-4-hydrogen-high 'gemini-4-hydrogen-high;rm' gemini--high; do
   jq -n --arg m "$m" '{model:$m, tiers:{MID:[]}}' > "$TMP/shape-tiers.json"
   : > "$AGY_REC"
