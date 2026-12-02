@@ -64,7 +64,7 @@
       "plugin_manifest": "plugin.json + hooks.json in a plugin folder (~/.gemini/config/plugins/agent-harness), installed by adapters/antigravity/install-plugin.py",
       "pin_files": ["adapters/antigravity/antigravity-tiers.json.template"],
       "retired_model_patterns": ["gemini-2\\.", "gemini-3\\.0", "gemini-3-flash(?![a-z0-9-])"],
-      "models_measured": ["gemini-3.8-flash-{high,medium,low}", "gemini-3.7-flash-*", "gemini-3.6-flash-*", "gemini-3.1-pro-{high,low}", "claude-sonnet-4-6", "claude-opus-4-6-thinking", "gpt-oss-120b-medium"],
+      "models_measured": ["gemini-4-hydrogen-{xhigh,high,medium,low}", "gemini-3.8-flash-{high,medium,low}", "gemini-3.7-flash-*", "gemini-3.6-flash-*", "gemini-3.1-pro-{high,low}", "claude-sonnet-4-6", "claude-opus-4-6-thinking", "gpt-oss-120b-medium"],
       "notes": "W5 native hooks via a plugin folder: PreToolUse/PostToolUse/Stop go through adapters/antigravity/adapter.sh (no SessionStart/UserPromptSubmit/SessionEnd equivalent is wired; view_file and MCP tools are not matched). agy 1.2.12 (probe 2026-09-29): a PreToolUse stdout of {} is a DENY, so pass-through is {\"decision\":\"ask\"}. Headless soft-deny (exit 0) now also fills the envelope denied_actions array and prints a jetski auto-denied stderr notice; status ERROR exits 3. Preflights must read the JSON status, not the exit code. --effort low|medium|high|max exists. agy also serves Claude models: the council lane must stay pinned to gemini-* for vendor independence. Gemini CLI individual access ended 2026-06-18."
     }
   }

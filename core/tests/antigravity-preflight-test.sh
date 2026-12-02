@@ -122,6 +122,21 @@ printf '%s' "$int_out" | grep -q 'probe exited 2'; check "argon-tiers-file-prefl
 [[ ! -s "$AGY_REC" ]]; check "argon-tiers-file-agy-never-invoked" 0 $?
 
 echo
+echo "=== integration: REAL worker, model id shape (gemini-<ver>-<name>-<effort>) ==="
+for m in gemini-4-hydrogen-low gemini-4-hydrogen-medium gemini-4-hydrogen-high gemini-4-hydrogen-xhigh; do
+  jq -n --arg m "$m" '{model:$m, tiers:{MID:[]}}' > "$TMP/shape-tiers.json"
+  PATH="$INT_BIN:$PATH" ANTIGRAVITY_TIERS_FILE="$TMP/shape-tiers.json" AGENT_BACKENDS_FILE="$REG" bash "$PROBE" gemini >/dev/null 2>&1
+  check "model-shape-accepts-$m-0" 0 $?
+done
+for m in gemini-4-hydrogen-ultra Gemini-4-hydrogen-high 'gemini-4-hydrogen-high;rm' gemini--high; do
+  jq -n --arg m "$m" '{model:$m, tiers:{MID:[]}}' > "$TMP/shape-tiers.json"
+  : > "$AGY_REC"
+  PATH="$INT_BIN:$PATH" ANTIGRAVITY_TIERS_FILE="$TMP/shape-tiers.json" AGENT_BACKENDS_FILE="$REG" bash "$PROBE" gemini >/dev/null 2>&1
+  check "model-shape-rejects-[$m]-5" 5 $?
+  [[ ! -s "$AGY_REC" ]]; check "model-shape-rejects-[$m]-agy-never-invoked" 0 $?
+done
+
+echo
 echo "=== AGENT_WORKER_ACCOUNT rides from the probe's environment into the worker ==="
 # call-worker sets it only on the candidate the usage policy gave an account; the probe runs the
 # worker with the inherited environment, so it reaches the worker with no change to the probe.

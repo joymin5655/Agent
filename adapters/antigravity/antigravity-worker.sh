@@ -271,7 +271,7 @@ fi
 # A model ID / effort level is the only free-form tokens the tiers file feeds
 # to argv; pin their shape so a tampered tiers file cannot smuggle a flag
 # through either slot.
-valid_model() { [[ "$1" =~ ^gemini-[0-9]+\.[0-9]+-(pro|flash)-(low|medium|high)$ ]]; }
+valid_model() { [[ "$1" =~ ^gemini-[0-9]+(\.[0-9]+)?-[a-z]+-(low|medium|high|xhigh)$ ]]; }
 valid_effort() { [[ "$1" =~ ^(low|medium|high|max)$ ]]; }
 
 # Argon ids are separately metered: refuse ANY of them anywhere in the tiers file (the
