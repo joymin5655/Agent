@@ -86,8 +86,9 @@ circuit-breaker checked in step 9.
    cap 5 attempts per session, each attempt killed at a 600-second
    (10-minute) timeout and recorded `status=timeout`, and two consecutive
    `harness_score: 0` attempts trip the circuit-breaker and abort the run.
-   On `LOOP: continue`, return to step 2. On `LOOP: stop(cap)` or
-   `LOOP: stop(circuit-breaker)`, stop: summarize attempts, kept commits, and
+   On `LOOP: continue`, return to step 2. On `LOOP: stop(cap)`,
+   `LOOP: stop(cap-exhausted)` (cap reached with no improvement; goal recorded
+   as aborted) or `LOOP: stop(circuit-breaker)`, stop: summarize attempts, kept commits, and
    best score, then offer `/wrap` on the kept branch. Merging is never
    automatic — a human reviews the PR.
 
@@ -108,8 +109,8 @@ Stops a run from ending on a lucky early success (idea from cursor/plugins pstac
   `--base`/`--target` twice more, output to a log file, and keep only if all
   three beat it; a split result is a discard.
 - **No early success.** Do not stop, or report the run as done, before 3
-  attempts have been graded unless step 9 prints `LOOP: stop(cap)` or
-  `LOOP: stop(circuit-breaker)`.
+  attempts have been graded unless step 9 prints `LOOP: stop(cap)`,
+  `LOOP: stop(cap-exhausted)` or `LOOP: stop(circuit-breaker)`.
 
 ## Notes
 
