@@ -84,7 +84,7 @@ printf '%s' "$OUT" | grep -q 'status=discard'; check "attempt2-discard-worse" $?
 
 LOOP_RUN_GRADE_CMD='printf "harness_score: 8.0\n"' run_lr attempt improve-test --desc "better try"
 printf '%s' "$OUT" | grep -q 'status=keep'; check "attempt3-keep-improved" $?
-printf '%s' "$OUT" | grep -qx 'LOOP: stop(cap)'; check "attempt3-cap-reached-stop" $?
+printf '%s' "$OUT" | grep -qx 'LOOP: stop(cap) — improved 2 of 3 attempts'; check "attempt3-cap-reached-stop" $?
 [[ ! -f "$REPO/.agent/loop/active" ]]; check "cap-removes-active-flag" $?
 
 run_lr attempt improve-test --desc "should be refused"
@@ -120,7 +120,7 @@ run_lr init cap-test --target '.*' --base "$BASE_REF" --cap 5
 for i in 1 2 3 4 5; do
   LOOP_RUN_GRADE_CMD='printf "harness_score: 4.0\n"' run_lr attempt cap-test --desc "forced $i"
 done
-printf '%s' "$OUT" | grep -qx 'LOOP: stop(cap)'; check "cap-stop-on-5th" $?
+printf '%s' "$OUT" | grep -qx 'LOOP: stop(cap) — improved 1 of 5 attempts'; check "cap-stop-on-5th" $?
 # results.tsv is a single shared ledger across every scenario in this battery
 # (matching production: one loop is active at a time), so count THIS
 # scenario's rows by its distinguishing description rather than the file total.
@@ -257,6 +257,41 @@ printf '%s\n' "$OUT" | grep -q '^LOOP: stop(error)'; check "halt-prints-stop-und
 LOOP_RUN_GRADE_CMD='printf "harness_score: 5.0\n"' run_cm attempt cmfail --desc c2
 if printf '%s\n' "$OUT" | grep -q '^LOOP: continue'; then bad=1; else bad=0; fi
 [[ $bad -eq 0 ]]; check "halt-does-not-resume-after-storage-recovers" $?
+
+echo
+echo "=== (k) CAP WITHOUT IMPROVEMENT is aborted(cap-exhausted), never complete ==="
+# Crash attempts (no harness_score line) are discards that do not feed the
+# circuit breaker, so a run of them reaches the cap with zero kept attempts.
+run_lr init exhaust-test --target '.*' --base "$BASE_REF" --cap 3
+for i in 1 2 3; do
+  LOOP_RUN_GRADE_CMD='echo no-score-here' run_lr attempt exhaust-test --desc "dud $i"
+done
+printf '%s\n' "$OUT" | grep -qx 'LOOP: stop(cap-exhausted)'; check "exhaust-verdict" $?
+run_lr status exhaust-test
+printf '%s' "$OUT" | grep -q '"status":"aborted"'; check "exhaust-goal-aborted" $?
+printf '%s' "$OUT" | grep -q 'cap-exhausted'; check "exhaust-safeguard-entry" $?
+printf '%s' "$OUT" | grep -q '"status": "aborted"'; check "exhaust-state-aborted" $?
+[[ ! -f "$REPO/.agent/loop/active" ]]; check "exhaust-removes-active-flag" $?
+
+echo
+echo "=== (l) a failing final status write is reported, not swallowed ==="
+WRREPO="$TMP_ROOT/wrrepo"
+cp -R "$REPO" "$WRREPO"
+rm -rf "$WRREPO/.agent"
+python3 - "$WRREPO/core/infra/supervisor-goal.sh" <<'PY2'
+import sys
+p = sys.argv[1]; s = open(p).read()
+for fn in ("cmd_complete()", "cmd_abort()"):
+    i = s.index(fn); j = s.index("{", i) + 1
+    s = s[:j] + "\n  echo 'stub: write failed' >&2; return 3\n" + s[j:]
+open(p, "w").write(s)
+PY2
+run_wr() { OUT="$(cd "$WRREPO" && bash "$WRREPO/core/infra/loop-run.sh" "$@" 2>&1)"; RC=$?; }
+run_wr init wrfail --target '.*' --base "$BASE_REF" --cap 1
+LOOP_RUN_GRADE_CMD='printf "harness_score: 5.0\n"' run_wr attempt wrfail --desc w1
+printf '%s\n' "$OUT" | grep -q "^WARN: .*wrfail.*exit 3"; check "status-write-failure-warns" $?
+printf '%s\n' "$OUT" | grep -q 'stub: write failed'; check "status-write-stderr-kept" $?
+printf '%s\n' "$OUT" | grep -q '^LOOP: stop(cap)'; check "status-write-failure-still-stops" $?
 
 echo
 echo "Results: $PASS passed, $FAIL failed"

@@ -63,8 +63,11 @@ is the maintained regulation for that mission.
       - `LOOP: continue` — the same output's `ATTEMPT: status=…` line says
         whether to keep this commit or `git reset --hard` back to the
         pre-attempt commit; then start the next iteration.
-      - `LOOP: stop(cap)` or `LOOP: stop(circuit-breaker)` — the loop ended
-        on its own; go to step 5.
+      - `LOOP: stop(cap)`, `LOOP: stop(cap-exhausted)` or
+        `LOOP: stop(circuit-breaker)` — the loop ended on its own; go to
+        step 5. `stop(cap)` names how many attempts improved; `stop(cap-exhausted)`
+        means the cap was hit with no improvement and the goal is recorded as
+        aborted, not complete.
 
 4. **Resume after a restart.** A fresh session picks the loop back up with no
    special handling:
