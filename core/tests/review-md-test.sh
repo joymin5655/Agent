@@ -23,7 +23,9 @@ FAIL=0
 ok()  { PASS=$((PASS + 1)); echo "  PASS  $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL  $1 — $2"; }
 
-WORK="$(mktemp -d -t rvmd-)"
+# A template with X's works on both GNU and BSD mktemp (GNU rejects `-t rvmd-`).
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/rvmd-XXXXXX")" || { echo "review-md-test: mktemp failed"; exit 1; }
+[[ -d "$WORK" ]] || { echo "review-md-test: no work dir"; exit 1; }
 trap 'rm -rf "$WORK"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export GIT_AUTHOR_NAME=Dev GIT_AUTHOR_EMAIL=dev@example.com
