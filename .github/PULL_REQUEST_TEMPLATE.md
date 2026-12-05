@@ -1,22 +1,31 @@
+## Intent
+
+<!-- What this changes, why now, and what breaks if it is not done. A reviewer judges the intent first; the diff only shows the what. -->
+
+
+
 ## Summary
 
-<!-- 1-3 bullets — focus on the *why*, not the *what*. The diff describes the what. -->
+<!-- 1-3 bullets. -->
 
-- 
 - 
 
 ## Test plan
 
-<!-- Bulleted checklist of how to verify. Include exact commands where useful. -->
+<!-- The exact commands you ran and their results (e.g. `bash core/tests/foo-test.sh` → 12 passed). Then the domain checks a human should still do. -->
 
-- [ ] `npm run test:run` (or project equivalent) passes
-- [ ] `npm run lint` passes
-- [ ] `npm run build` passes
-- [ ] Manual verification: 
+- [ ] `bash core/tests/verify-all.sh` (or the narrower tests this change reaches) → 
+- [ ] Domain check for a human: 
 
-## Risk-area crossings
+## Screenshots
 
-<!-- Tick any that apply. For ticked items, explain the user-approval trail. -->
+<!-- UI changes only: before / after. Delete this section otherwise. -->
+
+## Risk
+
+<!-- Paste the `risk=` field from `bash core/infra/review-tier.sh --staged` (e.g. `tier=1 ... risk=none`). Tick any area crossed and give the user-approval trail. -->
+
+`risk=`
 
 - [ ] `data` — production data migration
 - [ ] `secrets` — credentials / env vars
