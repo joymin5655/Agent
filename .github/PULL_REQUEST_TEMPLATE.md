@@ -12,7 +12,7 @@
 
 ## Test plan
 
-<!-- The exact commands you ran and their results (e.g. `bash core/tests/foo-test.sh` → 12 passed). Then the domain checks a human should still do. -->
+<!-- The exact commands you ran and their results (e.g. `bash core/tests/review-md-test.sh` → 12 passed). Then the domain checks a human should still do. -->
 
 - [ ] `bash core/tests/verify-all.sh` (or the narrower tests this change reaches) → 
 - [ ] Domain check for a human: 
