@@ -1,0 +1,19 @@
+# Review rules
+
+Rules for reviewers of this repository. Read from the base branch, so a PR cannot
+change the rules it is judged by. Keep it short: every rule needs evidence.
+
+## 규칙
+
+<!-- 3-15 rules, one per line, each starting with "- ". Format, 5 fields joined by " · ":
+**R-01** · <path scope> · <one sentence judgeable from a diff> · <how to check> · <evidence: sha8, #PR or review record> -->
+
+## 검사
+
+<!-- Only commands that CI or the package config already run. If there is no CI, the local test commands. -->
+
+## 보고하지 않음
+
+<!-- What reviewers must not report: things CI or linters already catch, style the formatter fixes, generated files. -->
+
+@review-history.md

@@ -69,6 +69,7 @@ explicit `<range>` is passed through. Abort with a one-liner if the diff is
 empty. Build ONE shared core for every external lane; only the diff representation differs:
 
 - the diff, plus 3-5 lines of stated intent (from the commit message / user);
+- the **team rules** (reference.md), tagged `[R-xx]` in findings;
 - the **impact context**, if any. Run
   `python3 "${CLAUDE_PLUGIN_ROOT}/core/infra/impact-context.py" <same target>`
   and paste its block verbatim; empty output means omit it. It names files that
@@ -288,6 +289,7 @@ the council's authority. Absent lanes (no capture) are appended by hand as
 ```
 ## Council review — <target>
 <review-evidence.py summary output: [single-vendor warning,] Lane status: ...>
+<4-row table: reference.md>
 Citation drops: codex 1, gemini 0
 
 ### Agreement map             ...  agreed / diverged / single-lane

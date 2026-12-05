@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-05
+
+### Added
+- `REVIEW.md` review-knowledge system: `core/infra/review-md.py` (`build` regenerates a deterministic
+  `review-history.md` from first-parent history and, privately, review records; `rules` prints the
+  base-branch `TEAM RULES` block with reviewer-injection lines dropped; `lint` checks a REVIEW.md;
+  `stale` prints one freshness line for a periodic job), the `/review-md` skill,
+  `templates/REVIEW.md.template` and `core/tests/review-md-test.sh`.
+
+### Changed
+- `code-reviewer` applies `TEAM RULES` / root `REVIEW.md`, tags findings `[R-xx]`, and opens its output
+  with a 4-row signal table; `security-reviewer` applies the same rules; `/council-review` passes the
+  block to every lane and adds the table to the report; `/wrap` passes it to the reviewer and uses an
+  Intent / Summary / Test plan / Screenshots / Risk PR body.
+
 ## [0.15.6] - 2026-11-19
 
 ### Added

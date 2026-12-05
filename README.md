@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/joymin5655/Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/joymin5655/Agent/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-![Version](https://img.shields.io/badge/version-0.15.6-blue.svg)
+![Version](https://img.shields.io/badge/version-0.16.0-blue.svg)
 ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-7c3aed.svg)
 ![AI-agnostic](https://img.shields.io/badge/AI-Claude%20%7C%20Codex%20%7C%20Antigravity-orange.svg)
 
@@ -61,7 +61,7 @@ The rules are written once: when an event reaches the core, it returns the same
 `core/tests/adapter-parity.sh`. What *differs* per runtime is how much of the
 CLI's activity reaches that core; see [Runtime coverage](#runtime-coverage).
 
-> Status: v0.15.6 · License: **MIT**
+> Status: v0.16.0 · License: **MIT**
 
 ---
 
@@ -502,7 +502,7 @@ Agent/
 ├── CHANGELOG.md
 │
 ├── agents/             # 3 agent definitions + master-registry.json (plan-checker · code-reviewer · security-reviewer)
-├── skills/             # 6 core skills (spec · supervise · verify-completion · wrap · harness-help · council-review)
+├── skills/             # 7 core skills (spec · supervise · verify-completion · wrap · harness-help · council-review · review-md)
 ├── extras/             # optional second plugin `agent-harness-extras`: .claude-plugin/plugin.json, skills/ (10: brain-ingest · harness-audit · manager-audit · persona-review · reorg-sync · code-tour · loop · harness-loop · worker-setup · writing-critique), agents/ (persona-review-orchestrator), scripts/harness-root.sh, core/infra/reorg-sync.sh
 ├── commands/           # 1 namespaced project-init command
 ├── hooks/              # plugin hook wiring (hooks.json)

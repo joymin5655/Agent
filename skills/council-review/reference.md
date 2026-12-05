@@ -157,3 +157,17 @@ round); the synthesizer reads it:
 
 The two-round cap stays (see Round cap). The PR body's "Deferred findings" are the ledger's
 `deferred` entries; the report's "Escalated" section lists the `open` ones.
+
+## Report table
+
+The report opens (below the lane-status lines) with a 4-row table `| 항목 | 신호 | 한 줄 이유 |`,
+rows 의도 / 필요성 / 설계 / 시험, each 🟢/🟠/🔴. The rows come from the `code-reviewer` lane's own
+table; a Blocker or Major an external lane raises in the same area can only make that row worse, and the
+reason names the lane. External lanes are not asked for the four judgments.
+
+## Team rules
+
+Run `python3 "${CLAUDE_PLUGIN_ROOT}/core/infra/review-md.py" rules --repo . --base <merge-base of the target>`
+and paste its `TEAM RULES (base <sha>)` block verbatim into the shared core (rc 4 means no REVIEW.md on the
+base: omit it). Pass the same block to the council's internal `code-reviewer` dispatch. A finding that applies
+a rule starts with its `[R-xx]` tag; the output contract of every lane includes that tag.
