@@ -502,7 +502,7 @@ Agent/
 ├── CHANGELOG.md
 │
 ├── agents/             # 3 agent definitions + master-registry.json (plan-checker · code-reviewer · security-reviewer)
-├── skills/             # 6 core skills (spec · supervise · verify-completion · wrap · harness-help · council-review)
+├── skills/             # 7 core skills (spec · supervise · verify-completion · wrap · harness-help · council-review · review-md)
 ├── extras/             # optional second plugin `agent-harness-extras`: .claude-plugin/plugin.json, skills/ (10: brain-ingest · harness-audit · manager-audit · persona-review · reorg-sync · code-tour · loop · harness-loop · worker-setup · writing-critique), agents/ (persona-review-orchestrator), scripts/harness-root.sh, core/infra/reorg-sync.sh
 ├── commands/           # 1 namespaced project-init command
 ├── hooks/              # plugin hook wiring (hooks.json)
