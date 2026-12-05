@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-05
+
 ### Added
 - `REVIEW.md` review-knowledge system: `core/infra/review-md.py` (`build` regenerates a deterministic
   `review-history.md` from first-parent history and, privately, review records; `rules` prints the
