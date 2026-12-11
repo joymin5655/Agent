@@ -2650,6 +2650,24 @@ run_case "rm-rf-tmp-slash-deny"     'rm -rf /private/tmp/'                 deny
 run_case "rm-rf-tmp-glob-deny"      'rm -rf /tmp/*'                        deny
 run_case "rm-rf-tmp-escape-deny"    'rm -rf /tmp/../..'                    deny
 run_case "rm-rf-tmp-dotseg-deny"    'rm -rf /tmp/x/../../etc'              deny
+# the carve-out is literal-only: anything the shell expands later is denied
+run_case "rm-rf-tmp-plain-allow"    'rm -rf /tmp/a.b_c-1/x.log'            allow
+run_case "rm-rf-tmp-brace-deny"     'rm -rf /tmp/{x,../../etc}'            deny
+run_case "rm-rf-tmp-backslash-deny" 'rm -rf /tmp/\.\./\.\./etc'            deny
+run_case "rm-rf-tmp-var-deny"       'rm -rf /tmp/$D'                       deny
+run_case "rm-rf-tmp-brace-var-deny" 'rm -rf /tmp/${D}'                     deny
+run_case "rm-rf-tmp-cmdsub-deny"    'rm -rf /tmp/$(echo x)'                deny
+run_case "rm-rf-tmp-backtick-deny"  'rm -rf /tmp/`echo x`'                 deny
+run_case "rm-rf-tmp-qglob-deny"     'rm -rf /tmp/?*'                       deny
+run_case "rm-rf-tmp-class-deny"     'rm -rf /tmp/[a-z]*'                   deny
+run_case "rm-rf-tmp-quote-deny"     "rm -rf /tmp/'../../etc'"              deny
+run_case "rm-rf-tmp-trailing-deny"  'rm -rf /tmp/link/'                    deny
+# a symlink under /tmp that leaves the temp root: its parent is resolved before allowing
+RMLINK_DIR=$(mktemp -d /tmp/rmlink-XXXXXX)
+ln -s / "$RMLINK_DIR/up"
+run_case "rm-rf-tmp-symlink-out-deny" "rm -rf $RMLINK_DIR/up/etc"          deny
+run_case "rm-rf-tmp-real-sub-allow"   "rm -rf $RMLINK_DIR/sub"             allow
+rm -f "$RMLINK_DIR/up" && rmdir "$RMLINK_DIR"
 run_case "rm-rf-etc-deny"           'rm -rf /etc'                          deny
 run_case "rm-rf-usr-lib-deny"       'rm -rf /usr/lib'                      deny
 run_case "rm-rf-users-home-deny"    'rm -rf /Users/<name>'                 deny

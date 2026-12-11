@@ -432,11 +432,18 @@ SCAN_CMD=$(printf '%s' "$COMMAND" | python3 -I -c "$_STRIP_PY"
 [[ -z "$SCAN_CMD" && -n "$COMMAND" ]] && SCAN_CMD="$COMMAND"
 
 # 1. Broad destructive deletion — any rm -rf / -fr target that starts at /, ~, $HOME, ${HOME}
-#    or .. is denied, except a path below a temp root (/tmp, /private/tmp, /var/folders and
-#    /private/var/folders) whose segments are not ., .. or a bare glob after the root.
+#    or .. is denied, except a literal path below a temp root (/tmp, /private/tmp, /var/folders
+#    and /private/var/folders): only plain characters (no glob, brace, quote, backslash, $ or
+#    backtick the shell would expand later), no . or .. segment, no trailing slash, and its
+#    parent directory still inside a temp root once symlinks are resolved.
 _RM_BROAD_RE='^(/|~|\$HOME|\$\{HOME\}|\.\.(/|$))'
-_RM_TMP_RE='^/+(private/+)?(tmp|var/+folders)/+[^/*.]'
+_RM_TMP_RE='^/+(private/+)?(tmp|var/+folders)(/+[A-Za-z0-9._@+%=:,-]+)+$'
 _RM_DOTSEG_RE='(^|/)\.\.?(/|$)'
+_rm_tmp_parent_ok() {
+  python3 -I -c 'import os, re, sys
+p = os.path.realpath(os.path.dirname(sys.argv[1]))
+sys.exit(0 if re.match(r"/(private/)?(tmp|var/folders)(/|$)", p) else 1)' "$1" 2>/dev/null
+}
 _rm_broad=0
 while IFS= read -r _rm_seg; do
   read -r -a _rm_words <<< "$_rm_seg"
@@ -444,7 +451,8 @@ while IFS= read -r _rm_seg; do
     if [[ "$_rm_t" == -* ]] || ! [[ "$_rm_t" =~ $_RM_BROAD_RE ]]; then
       continue
     fi
-    if [[ "$_rm_t" =~ $_RM_TMP_RE ]] && ! [[ "$_rm_t" =~ $_RM_DOTSEG_RE ]]; then
+    if [[ "$_rm_t" =~ $_RM_TMP_RE ]] && ! [[ "$_rm_t" =~ $_RM_DOTSEG_RE ]] \
+      && _rm_tmp_parent_ok "$_rm_t"; then
       continue
     fi
     _rm_broad=1
