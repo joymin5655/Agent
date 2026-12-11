@@ -436,13 +436,14 @@ SCAN_CMD=$(printf '%s' "$COMMAND" | python3 -I -c "$_STRIP_PY"
 #    and /private/var/folders): only plain characters (no glob, brace, quote, backslash, $ or
 #    backtick the shell would expand later), no . or .. segment, no trailing slash, and its
 #    parent directory already existing as a real directory inside a temp root (no symlink
-#    below the temp root). The carve-out is off when the same command could create or move a
-#    link first (ln, mv, cp, rsync, ditto, tar, unzip, cpio, pax, or any symlink/rename call),
-#    because the parent is checked before the command runs.
+#    below the temp root; below /var/folders at least the per-user <a>/<b>/<T|C|X> level).
+#    The carve-out only applies when the whole command is that one rm -rf / -fr of plain words:
+#    the parent is checked before the command runs, so no other command may share the line
+#    (it could create or move a link first, however it is spelled).
 _RM_BROAD_RE='^(/|~|\$HOME|\$\{HOME\}|\.\.(/|$))'
 _RM_TMP_RE='^/+(private/+)?(tmp|var/+folders)(/+[A-Za-z0-9._@+%=:,-]+)+$'
 _RM_DOTSEG_RE='(^|/)\.\.?(/|$)'
-_RM_RELINK_RE='(^|[^[:alnum:]_])(ln|mv|cp|rsync|ditto|tar|unzip|cpio|pax)([[:space:]]|$)|symlink|rename'
+_RM_SINGLE_RE='^[[:blank:]]*rm[[:blank:]]+(-rf|-fr)([[:blank:]]+[A-Za-z0-9._@+%=:,/-]+)+[[:blank:]]*$'
 _rm_tmp_parent_ok() {
   python3 -I -c 'import os, re, sys
 parts = [p for p in os.path.dirname(sys.argv[1]).split("/") if p]
@@ -451,6 +452,8 @@ if parts[i:i + 1] == ["tmp"]:
     i += 1
 elif parts[i:i + 2] == ["var", "folders"]:
     i += 2
+    if len(parts) < i + 3:
+        sys.exit(1)
 else:
     sys.exit(1)
 cur = "/" + "/".join(parts[:i])
@@ -462,9 +465,9 @@ real = os.path.realpath(cur)
 ok = os.path.isdir(cur) and re.match(r"/(private/)?(tmp|var/folders)(/|$)", real)
 sys.exit(0 if ok else 1)' "$1" 2>/dev/null
 }
-_rm_relink=0
-if printf '%s\n' "$COMMAND" | grep -qE "$_RM_RELINK_RE"; then
-  _rm_relink=1
+_rm_single=0
+if [[ "$COMMAND" != *$'\n'* && "$COMMAND" =~ $_RM_SINGLE_RE ]]; then
+  _rm_single=1
 fi
 _rm_broad=0
 while IFS= read -r _rm_seg; do
@@ -473,7 +476,7 @@ while IFS= read -r _rm_seg; do
     if [[ "$_rm_t" == -* ]] || ! [[ "$_rm_t" =~ $_RM_BROAD_RE ]]; then
       continue
     fi
-    if (( ! _rm_relink )) && [[ "$_rm_t" =~ $_RM_TMP_RE ]] \
+    if (( _rm_single )) && [[ "$_rm_t" =~ $_RM_TMP_RE ]] \
       && ! [[ "$_rm_t" =~ $_RM_DOTSEG_RE ]] && _rm_tmp_parent_ok "$_rm_t"; then
       continue
     fi
