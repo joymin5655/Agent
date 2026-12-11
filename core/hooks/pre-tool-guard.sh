@@ -431,8 +431,59 @@ SCAN_CMD=$(printf '%s' "$COMMAND" | python3 -I -c "$_STRIP_PY"
 ) || SCAN_CMD="$COMMAND"
 [[ -z "$SCAN_CMD" && -n "$COMMAND" ]] && SCAN_CMD="$COMMAND"
 
-# 1. Broad destructive deletion
-if echo "$SCAN_CMD" | grep -qE 'rm\s+(-rf|-fr)\s+(/|~|\$HOME|\.\./)'; then
+# 1. Broad destructive deletion — any rm -rf / -fr target that starts at /, ~, $HOME, ${HOME}
+#    or .. is denied, except a literal path below a temp root (/tmp, /private/tmp, /var/folders
+#    and /private/var/folders): only plain characters (no glob, brace, quote, backslash, $ or
+#    backtick the shell would expand later), no . or .. segment, no trailing slash, and its
+#    parent directory already existing as a real directory inside a temp root (no symlink
+#    below the temp root; below /var/folders at least the per-user <a>/<b>/<T|C|X> level).
+#    The carve-out only applies when the whole command is that one rm -rf / -fr of plain words:
+#    the parent is checked before the command runs, so no other command may share the line
+#    (it could create or move a link first, however it is spelled).
+_RM_BROAD_RE='^(/|~|\$HOME|\$\{HOME\}|\.\.(/|$))'
+_RM_TMP_RE='^/+(private/+)?(tmp|var/+folders)(/+[A-Za-z0-9._@+%=:,-]+)+$'
+_RM_DOTSEG_RE='(^|/)\.\.?(/|$)'
+_RM_SINGLE_RE='^[[:blank:]]*rm[[:blank:]]+(-rf|-fr)([[:blank:]]+[A-Za-z0-9._@+%=:,/-]+)+[[:blank:]]*$'
+_rm_tmp_parent_ok() {
+  python3 -I -c 'import os, re, sys
+parts = [p for p in os.path.dirname(sys.argv[1]).split("/") if p]
+i = 1 if parts[:1] == ["private"] else 0
+if parts[i:i + 1] == ["tmp"]:
+    i += 1
+elif parts[i:i + 2] == ["var", "folders"]:
+    i += 2
+    if len(parts) < i + 3:
+        sys.exit(1)
+else:
+    sys.exit(1)
+cur = "/" + "/".join(parts[:i])
+for p in parts[i:]:
+    cur += "/" + p
+    if os.path.islink(cur):
+        sys.exit(1)
+real = os.path.realpath(cur)
+ok = os.path.isdir(cur) and re.match(r"/(private/)?(tmp|var/folders)(/|$)", real)
+sys.exit(0 if ok else 1)' "$1" 2>/dev/null
+}
+_rm_single=0
+if [[ "$COMMAND" != *$'\n'* && "$COMMAND" =~ $_RM_SINGLE_RE ]]; then
+  _rm_single=1
+fi
+_rm_broad=0
+while IFS= read -r _rm_seg; do
+  read -r -a _rm_words <<< "$_rm_seg"
+  for _rm_t in "${_rm_words[@]:2}"; do
+    if [[ "$_rm_t" == -* ]] || ! [[ "$_rm_t" =~ $_RM_BROAD_RE ]]; then
+      continue
+    fi
+    if (( _rm_single )) && [[ "$_rm_t" =~ $_RM_TMP_RE ]] \
+      && ! [[ "$_rm_t" =~ $_RM_DOTSEG_RE ]] && _rm_tmp_parent_ok "$_rm_t"; then
+      continue
+    fi
+    _rm_broad=1
+  done
+done < <(printf '%s\n' "$SCAN_CMD" | grep -oE 'rm[[:space:]]+(-rf|-fr)([[:space:]]+[^[:space:];&|<>()]+)+')
+if (( _rm_broad )); then
   log_violation destructive "broad rm -rf blocked"
   emit_deny "Broad rm -rf to root / home / parent blocked.
 WHY: destructive-deletion guard — an unscoped recursive delete is unrecoverable and can take the whole workspace with it.

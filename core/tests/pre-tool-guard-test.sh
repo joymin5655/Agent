@@ -93,8 +93,10 @@
 # shellcheck disable=SC2016  # fixtures are literal command lines; their $ must not expand here
 set -u
 # X-5: keep this battery's gate records out of the live .agent/logs sink (caller-set seam wins)
+_PTG_OWN_SINK=""
 if [[ -z "${AGENT_GATE_SINK_DIR:-}" ]]; then
   AGENT_GATE_SINK_DIR="$(mktemp -d)" || exit 1   # an empty override would fall back to the live sink
+  _PTG_OWN_SINK="$AGENT_GATE_SINK_DIR"
   trap 'rm -rf "$AGENT_GATE_SINK_DIR"' EXIT
 fi
 export AGENT_GATE_SINK_DIR
@@ -2638,6 +2640,106 @@ run_case "rm-rf-local-allow"        'rm -rf build dist'                    allow
 run_case "rm-r-dotdir-allow"        'rm -r .cache'                         allow
 run_case "rm-file-abs-allow"        'rm /tmp/x.txt'                        allow
 run_case "rm-f-abs-allow"           'rm -f /tmp/x.txt'                     allow
+# rule 1 (rm -rf pre-filter) still treats every target starting at / ~ $HOME ${HOME} .. as
+# broad, except a path below a temp root (/tmp, /private/tmp, /var/folders) with no . or ..
+# segment and not a bare glob right after the root. Every target is checked, not the first.
+# The parent must already exist as a real directory, so allow cases run in a fresh fixture.
+# /private/tmp and /var/folders exist only on macOS; elsewhere those cases reuse the fixture.
+RMOK_DIR=""
+RMLINK_DIR=""
+RMOK_VF_MADE=""
+_rm_fixture_cleanup() {
+  local d
+  for d in "$RMOK_DIR" "$RMLINK_DIR" "$RMOK_VF_MADE"; do
+    [[ -n "$d" && -d "$d" ]] && rm -rf "$d"
+  done
+}
+trap '_rm_fixture_cleanup; [[ -n "$_PTG_OWN_SINK" ]] && rm -rf "$_PTG_OWN_SINK"' EXIT
+RMOK_DIR=$(mktemp -d /tmp/rmok-XXXXXX)
+mkdir "$RMOK_DIR/a.b_c-1" "$RMOK_DIR/real"
+RMOK_PRIV="$RMOK_DIR"
+[[ -d "/private$RMOK_DIR" ]] && RMOK_PRIV="/private$RMOK_DIR"
+RMOK_VF="$RMOK_DIR"
+RMOK_VF_UP="/var/folders/ab/cd"
+case "${TMPDIR:-}" in
+  /var/folders/*)
+    RMOK_VF=$(mktemp -d "${TMPDIR%/}/rmvf-XXXXXX")
+    RMOK_VF_MADE="$RMOK_VF"
+    RMOK_VF_UP=$(dirname "$(dirname "$RMOK_VF")")
+    ;;
+esac
+run_case "rm-rf-tmp-allow"          'rm -rf /tmp/build-x'                  allow
+run_case "rm-fr-private-tmp-allow"  "rm -fr $RMOK_PRIV/x"                  allow
+run_case "rm-rf-var-folders-allow"  "rm -rf $RMOK_VF/x"                    allow
+run_case "rm-rf-two-tmp-allow"      "rm -rf $RMOK_DIR/a $RMOK_PRIV/b"      allow
+run_case "rm-rf-tmp-missing-parent-deny" "rm -rf $RMOK_DIR/missing/x"      deny
+# below /var/folders only inside the per-user <a>/<b>/<T|C|X> level, never a whole user area
+run_case "rm-rf-var-folders-user-area-deny" "rm -rf $RMOK_VF_UP"           deny
+# the parent is checked before the command runs, so the carve-out needs the command to be that
+# one rm alone: anything else on the line (however a link tool is spelled) voids it
+run_case "rm-rf-tmp-chained-deny"   "rm -rf $RMOK_DIR/a; ls"               deny
+run_case "rm-rf-tmp-newline-deny"   "rm -rf $RMOK_DIR/a
+ls"                                                                        deny
+run_case "rm-rf-tmp-var-ln-deny" \
+  "rm -rf $RMOK_DIR/real; L=ln; \$L -s \$HOME $RMOK_DIR/real; rm -rf $RMOK_DIR/real/Documents" deny
+run_case "rm-rf-tmp-quoted-ln-deny" \
+  "l''n -s / $RMOK_DIR/real && rm -rf $RMOK_DIR/real/etc"                  deny
+run_case "rm-rf-tmp-git-checkout-deny" \
+  "git checkout links && rm -rf $RMOK_DIR/real/etc"                        deny
+run_case "rm-rf-tmp-ln-same-cmd-deny" 'ln -s / /tmp/x && rm -rf /tmp/x/etc' deny
+run_case "rm-rf-tmp-relink-deny" \
+  "rm -rf $RMOK_DIR/real && ln -s / $RMOK_DIR/real && rm -rf $RMOK_DIR/real/etc" deny
+run_case "rm-rf-tmp-mv-link-deny" \
+  "rm -rf $RMOK_DIR/real && mv $RMOK_DIR/up $RMOK_DIR/real && rm -rf $RMOK_DIR/real/etc" deny
+run_case "rm-rf-tmp-py-symlink-deny" \
+  "python3 -c 'import os; os.symlink(\"/\", \"$RMOK_DIR/real\")' && rm -rf $RMOK_DIR/real/etc" deny
+run_case "rm-rf-tmp-root-deny"      'rm -rf /tmp'                          deny
+run_case "rm-rf-tmp-slash-deny"     'rm -rf /private/tmp/'                 deny
+run_case "rm-rf-tmp-glob-deny"      'rm -rf /tmp/*'                        deny
+run_case "rm-rf-tmp-escape-deny"    'rm -rf /tmp/../..'                    deny
+run_case "rm-rf-tmp-dotseg-deny"    'rm -rf /tmp/x/../../etc'              deny
+# the carve-out is literal-only: anything the shell expands later is denied
+run_case "rm-rf-tmp-plain-allow"    "rm -rf $RMOK_DIR/a.b_c-1/x.log"       allow
+run_case "rm-rf-tmp-brace-deny"     'rm -rf /tmp/{x,../../etc}'            deny
+run_case "rm-rf-tmp-backslash-deny" 'rm -rf /tmp/\.\./\.\./etc'            deny
+run_case "rm-rf-tmp-var-deny"       'rm -rf /tmp/$D'                       deny
+run_case "rm-rf-tmp-brace-var-deny" 'rm -rf /tmp/${D}'                     deny
+run_case "rm-rf-tmp-cmdsub-deny"    'rm -rf /tmp/$(echo x)'                deny
+run_case "rm-rf-tmp-backtick-deny"  'rm -rf /tmp/`echo x`'                 deny
+run_case "rm-rf-tmp-qglob-deny"     'rm -rf /tmp/?*'                       deny
+run_case "rm-rf-tmp-class-deny"     'rm -rf /tmp/[a-z]*'                   deny
+run_case "rm-rf-tmp-quote-deny"     "rm -rf /tmp/'../../etc'"              deny
+run_case "rm-rf-tmp-trailing-deny"  'rm -rf /tmp/link/'                    deny
+# a symlink under /tmp that leaves the temp root: its parent is resolved before allowing
+RMLINK_DIR=$(mktemp -d /tmp/rmlink-XXXXXX)
+ln -s / "$RMLINK_DIR/up"
+ln -s "$RMOK_DIR/a.b_c-1" "$RMLINK_DIR/in"
+run_case "rm-rf-tmp-symlink-out-deny" "rm -rf $RMLINK_DIR/up/etc"          deny
+run_case "rm-rf-tmp-symlink-in-deny"  "rm -rf $RMLINK_DIR/in/x"            deny
+run_case "rm-rf-tmp-real-sub-allow"   "rm -rf $RMLINK_DIR/sub"             allow
+_rm_fixture_cleanup
+RMOK_DIR="" RMLINK_DIR="" RMOK_VF_MADE=""
+trap '[[ -n "$_PTG_OWN_SINK" ]] && rm -rf "$_PTG_OWN_SINK"' EXIT
+run_case "rm-rf-etc-deny"           'rm -rf /etc'                          deny
+run_case "rm-rf-usr-lib-deny"       'rm -rf /usr/lib'                      deny
+run_case "rm-rf-users-home-deny"    'rm -rf /Users/<name>'                 deny
+run_case "rm-rf-home-docs-deny"     'rm -rf ~/Documents'                   deny
+run_case "rm-rf-home-sub-deny"      'rm -rf $HOME/projects'                deny
+run_case "rm-rf-home-up-deny"       'rm -rf $HOME/..'                      deny
+run_case "rm-rf-tilde-up-deny"      'rm -rf ~/..'                          deny
+run_case "rm-rf-parent-up-deny"     'rm -rf ../..'                         deny
+run_case "rm-rf-parent-sib-deny"    'rm -rf ../sibling-build'              deny
+run_case "rm-rf-root-dot-deny"      'rm -rf /.'                            deny
+run_case "rm-rf-root-dot-slash-deny" 'rm -rf /./'                          deny
+run_case "rm-rf-dashdash-root-deny" 'rm -rf -- /'                          deny
+run_case "rm-rf-later-home-deny"    'rm -rf build ~/x'                     deny
+run_case "rm-rf-root-glob-deny"     'rm -rf /*'                            deny
+run_case "rm-rf-tilde-deny"         'rm -rf ~'                             deny
+run_case "rm-rf-tilde-slash-deny"   'rm -rf ~/'                            deny
+run_case "rm-rf-brace-home-deny"    'rm -rf ${HOME}'                       deny
+run_case "rm-rf-parent-deny"        'rm -rf ..'                            deny
+run_case "rm-rf-root-second-deny"   'rm -rf /tmp/x /'                      deny
+run_case "rm-rf-root-chained-deny"  'rm -rf / && ls'                       deny
 run_case "rm-msg-mention-allow"     'git commit -m "fix: rm -r / mention"' allow
 
 echo "--- force-push short forms to main/master"
