@@ -431,11 +431,26 @@ SCAN_CMD=$(printf '%s' "$COMMAND" | python3 -I -c "$_STRIP_PY"
 ) || SCAN_CMD="$COMMAND"
 [[ -z "$SCAN_CMD" && -n "$COMMAND" ]] && SCAN_CMD="$COMMAND"
 
-# 1. Broad destructive deletion — the same targets as the precise G3_TOP judge: /, ~, $HOME,
-#    ${HOME} or .. on their own (optionally + / or /*), or /*. A path below them is left to
-#    that judge (a plain prefix match denied rm -rf /tmp/x and rm -rf $HOME/x too).
-_RM_TOP_RE=$'rm\\s+(-rf|-fr)(\\s+[^[:space:];&|<>()]+)*\\s+((/|~|\\$HOME|\\$\\{HOME\\}|\\.\\.)(/\\*?)?|/\\*)([[:space:];&|()<>`"\']|$)'
-if echo "$SCAN_CMD" | grep -qE "$_RM_TOP_RE"; then
+# 1. Broad destructive deletion — any rm -rf / -fr target that starts at /, ~, $HOME, ${HOME}
+#    or .. is denied, except a path below a temp root (/tmp, /private/tmp, /var/folders and
+#    /private/var/folders) whose segments are not ., .. or a bare glob after the root.
+_RM_BROAD_RE='^(/|~|\$HOME|\$\{HOME\}|\.\.(/|$))'
+_RM_TMP_RE='^/+(private/+)?(tmp|var/+folders)/+[^/*.]'
+_RM_DOTSEG_RE='(^|/)\.\.?(/|$)'
+_rm_broad=0
+while IFS= read -r _rm_seg; do
+  read -r -a _rm_words <<< "$_rm_seg"
+  for _rm_t in "${_rm_words[@]:2}"; do
+    if [[ "$_rm_t" == -* ]] || ! [[ "$_rm_t" =~ $_RM_BROAD_RE ]]; then
+      continue
+    fi
+    if [[ "$_rm_t" =~ $_RM_TMP_RE ]] && ! [[ "$_rm_t" =~ $_RM_DOTSEG_RE ]]; then
+      continue
+    fi
+    _rm_broad=1
+  done
+done < <(printf '%s\n' "$SCAN_CMD" | grep -oE 'rm[[:space:]]+(-rf|-fr)([[:space:]]+[^[:space:];&|<>()]+)+')
+if (( _rm_broad )); then
   log_violation destructive "broad rm -rf blocked"
   emit_deny "Broad rm -rf to root / home / parent blocked.
 WHY: destructive-deletion guard — an unscoped recursive delete is unrecoverable and can take the whole workspace with it.

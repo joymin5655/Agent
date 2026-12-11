@@ -2482,7 +2482,7 @@ run_case "ssh-quoted-remote-pipeline-no-ask" \
 run_case "ssh-quoted-remote-rm-root-deny"    "ssh host 'rm -rf /'"                    deny
 run_case "ssh-bare-rm-root-main-parity"      'ssh host rm -rf /'                      deny
 run_case "ssh-quoted-then-args-reset-main-parity" "ssh host 'cd /repo &&' git reset --hard" deny
-run_case "ssh-quoted-then-args-rm-main-parity"    "ssh host 'x y' rm -rf /"            deny
+run_case "ssh-quoted-then-args-rm-main-parity"    "ssh host 'x y' rm -rf /z"           deny
 run_case_in "cd-abs-clean-checkout-allow"   "$G3A_NOREPO" "cd $G3A_CD && git checkout HEAD -- f" allow
 run_case_in "cd-abs-dirty-checkout-deny"    "$G3A_NOREPO" "cd $G3A_CDD && git checkout HEAD -- f" deny
 run_case_in "C-abs-dirty-checkout-deny"     "$G3A_NOREPO" "git -C $G3A_CDD checkout HEAD -- f"    deny
@@ -2618,7 +2618,7 @@ echo "--- recursive rm widening"
 run_case "rm-r-root-deny"           'rm -r /'                              deny
 run_case "rm-R-home-deny"           'rm -R ~'                              deny
 run_case "rm-R-home-slash-deny"     'rm -R ~/'                             deny
-run_case "rm-rf-dollar-home-deny"   'rm -fr $HOME'                         deny
+run_case "rm-rf-dollar-home-deny"   'rm -fr $HOME/x'                       deny
 run_case "rm-r-dollar-home-deny"    'rm -r $HOME'                          deny
 run_case "rm-r-brace-home-deny"     'rm -r ${HOME}/'                       deny
 run_case "rm-recursive-parent-deny" 'rm --recursive ../'                   deny
@@ -2638,12 +2638,31 @@ run_case "rm-rf-local-allow"        'rm -rf build dist'                    allow
 run_case "rm-r-dotdir-allow"        'rm -r .cache'                         allow
 run_case "rm-file-abs-allow"        'rm /tmp/x.txt'                        allow
 run_case "rm-f-abs-allow"           'rm -f /tmp/x.txt'                     allow
-# rule 1 (grep pre-filter) used to treat any absolute path after rm -rf as broad; it now
-# matches the same root set as g3_top: / /* ~ ~/ ~/* $HOME ${HOME} .. ../ (and their /*).
-run_case "rm-rf-below-root-allow"   'rm -rf /tmp/build-x'                  allow
-run_case "rm-fr-below-root-allow"   'rm -fr /private/tmp/s/1/scratchpad/x' allow
-run_case "rm-rf-below-home-allow"   'rm -rf $HOME/x'                       allow
-run_case "rm-rf-below-parent-allow" 'rm -rf ../sibling-build'              allow
+# rule 1 (rm -rf pre-filter) still treats every target starting at / ~ $HOME ${HOME} .. as
+# broad, except a path below a temp root (/tmp, /private/tmp, /var/folders) with no . or ..
+# segment and not a bare glob right after the root. Every target is checked, not the first.
+run_case "rm-rf-tmp-allow"          'rm -rf /tmp/build-x'                  allow
+run_case "rm-fr-private-tmp-allow"  'rm -fr /private/tmp/s/1/scratchpad/x' allow
+run_case "rm-rf-var-folders-allow"  'rm -rf /var/folders/ab/cd/T/x'        allow
+run_case "rm-rf-two-tmp-allow"      'rm -rf /tmp/a /private/tmp/b; ls'     allow
+run_case "rm-rf-tmp-root-deny"      'rm -rf /tmp'                          deny
+run_case "rm-rf-tmp-slash-deny"     'rm -rf /private/tmp/'                 deny
+run_case "rm-rf-tmp-glob-deny"      'rm -rf /tmp/*'                        deny
+run_case "rm-rf-tmp-escape-deny"    'rm -rf /tmp/../..'                    deny
+run_case "rm-rf-tmp-dotseg-deny"    'rm -rf /tmp/x/../../etc'              deny
+run_case "rm-rf-etc-deny"           'rm -rf /etc'                          deny
+run_case "rm-rf-usr-lib-deny"       'rm -rf /usr/lib'                      deny
+run_case "rm-rf-users-home-deny"    'rm -rf /Users/<name>'                 deny
+run_case "rm-rf-home-docs-deny"     'rm -rf ~/Documents'                   deny
+run_case "rm-rf-home-sub-deny"      'rm -rf $HOME/projects'                deny
+run_case "rm-rf-home-up-deny"       'rm -rf $HOME/..'                      deny
+run_case "rm-rf-tilde-up-deny"      'rm -rf ~/..'                          deny
+run_case "rm-rf-parent-up-deny"     'rm -rf ../..'                         deny
+run_case "rm-rf-parent-sib-deny"    'rm -rf ../sibling-build'              deny
+run_case "rm-rf-root-dot-deny"      'rm -rf /.'                            deny
+run_case "rm-rf-root-dot-slash-deny" 'rm -rf /./'                          deny
+run_case "rm-rf-dashdash-root-deny" 'rm -rf -- /'                          deny
+run_case "rm-rf-later-home-deny"    'rm -rf build ~/x'                     deny
 run_case "rm-rf-root-glob-deny"     'rm -rf /*'                            deny
 run_case "rm-rf-tilde-deny"         'rm -rf ~'                             deny
 run_case "rm-rf-tilde-slash-deny"   'rm -rf ~/'                            deny
