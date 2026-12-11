@@ -431,8 +431,11 @@ SCAN_CMD=$(printf '%s' "$COMMAND" | python3 -I -c "$_STRIP_PY"
 ) || SCAN_CMD="$COMMAND"
 [[ -z "$SCAN_CMD" && -n "$COMMAND" ]] && SCAN_CMD="$COMMAND"
 
-# 1. Broad destructive deletion
-if echo "$SCAN_CMD" | grep -qE 'rm\s+(-rf|-fr)\s+(/|~|\$HOME|\.\./)'; then
+# 1. Broad destructive deletion — the same targets as the precise G3_TOP judge: /, ~, $HOME,
+#    ${HOME} or .. on their own (optionally + / or /*), or /*. A path below them is left to
+#    that judge (a plain prefix match denied rm -rf /tmp/x and rm -rf $HOME/x too).
+_RM_TOP_RE=$'rm\\s+(-rf|-fr)(\\s+[^[:space:];&|<>()]+)*\\s+((/|~|\\$HOME|\\$\\{HOME\\}|\\.\\.)(/\\*?)?|/\\*)([[:space:];&|()<>`"\']|$)'
+if echo "$SCAN_CMD" | grep -qE "$_RM_TOP_RE"; then
   log_violation destructive "broad rm -rf blocked"
   emit_deny "Broad rm -rf to root / home / parent blocked.
 WHY: destructive-deletion guard — an unscoped recursive delete is unrecoverable and can take the whole workspace with it.

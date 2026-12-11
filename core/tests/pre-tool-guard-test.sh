@@ -2482,7 +2482,7 @@ run_case "ssh-quoted-remote-pipeline-no-ask" \
 run_case "ssh-quoted-remote-rm-root-deny"    "ssh host 'rm -rf /'"                    deny
 run_case "ssh-bare-rm-root-main-parity"      'ssh host rm -rf /'                      deny
 run_case "ssh-quoted-then-args-reset-main-parity" "ssh host 'cd /repo &&' git reset --hard" deny
-run_case "ssh-quoted-then-args-rm-main-parity"    "ssh host 'x y' rm -rf /z"           deny
+run_case "ssh-quoted-then-args-rm-main-parity"    "ssh host 'x y' rm -rf /"            deny
 run_case_in "cd-abs-clean-checkout-allow"   "$G3A_NOREPO" "cd $G3A_CD && git checkout HEAD -- f" allow
 run_case_in "cd-abs-dirty-checkout-deny"    "$G3A_NOREPO" "cd $G3A_CDD && git checkout HEAD -- f" deny
 run_case_in "C-abs-dirty-checkout-deny"     "$G3A_NOREPO" "git -C $G3A_CDD checkout HEAD -- f"    deny
@@ -2618,7 +2618,7 @@ echo "--- recursive rm widening"
 run_case "rm-r-root-deny"           'rm -r /'                              deny
 run_case "rm-R-home-deny"           'rm -R ~'                              deny
 run_case "rm-R-home-slash-deny"     'rm -R ~/'                             deny
-run_case "rm-rf-dollar-home-deny"   'rm -fr $HOME/x'                       deny
+run_case "rm-rf-dollar-home-deny"   'rm -fr $HOME'                         deny
 run_case "rm-r-dollar-home-deny"    'rm -r $HOME'                          deny
 run_case "rm-r-brace-home-deny"     'rm -r ${HOME}/'                       deny
 run_case "rm-recursive-parent-deny" 'rm --recursive ../'                   deny
@@ -2638,6 +2638,19 @@ run_case "rm-rf-local-allow"        'rm -rf build dist'                    allow
 run_case "rm-r-dotdir-allow"        'rm -r .cache'                         allow
 run_case "rm-file-abs-allow"        'rm /tmp/x.txt'                        allow
 run_case "rm-f-abs-allow"           'rm -f /tmp/x.txt'                     allow
+# rule 1 (grep pre-filter) used to treat any absolute path after rm -rf as broad; it now
+# matches the same root set as g3_top: / /* ~ ~/ ~/* $HOME ${HOME} .. ../ (and their /*).
+run_case "rm-rf-below-root-allow"   'rm -rf /tmp/build-x'                  allow
+run_case "rm-fr-below-root-allow"   'rm -fr /private/tmp/s/1/scratchpad/x' allow
+run_case "rm-rf-below-home-allow"   'rm -rf $HOME/x'                       allow
+run_case "rm-rf-below-parent-allow" 'rm -rf ../sibling-build'              allow
+run_case "rm-rf-root-glob-deny"     'rm -rf /*'                            deny
+run_case "rm-rf-tilde-deny"         'rm -rf ~'                             deny
+run_case "rm-rf-tilde-slash-deny"   'rm -rf ~/'                            deny
+run_case "rm-rf-brace-home-deny"    'rm -rf ${HOME}'                       deny
+run_case "rm-rf-parent-deny"        'rm -rf ..'                            deny
+run_case "rm-rf-root-second-deny"   'rm -rf /tmp/x /'                      deny
+run_case "rm-rf-root-chained-deny"  'rm -rf / && ls'                       deny
 run_case "rm-msg-mention-allow"     'git commit -m "fix: rm -r / mention"' allow
 
 echo "--- force-push short forms to main/master"
