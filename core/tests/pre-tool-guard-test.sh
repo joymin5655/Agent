@@ -2641,17 +2641,40 @@ run_case "rm-f-abs-allow"           'rm -f /tmp/x.txt'                     allow
 # rule 1 (rm -rf pre-filter) still treats every target starting at / ~ $HOME ${HOME} .. as
 # broad, except a path below a temp root (/tmp, /private/tmp, /var/folders) with no . or ..
 # segment and not a bare glob right after the root. Every target is checked, not the first.
+# The parent must already exist as a real directory, so allow cases run in a fresh fixture.
+# /private/tmp and /var/folders exist only on macOS; elsewhere those cases reuse the fixture.
+RMOK_DIR=$(mktemp -d /tmp/rmok-XXXXXX)
+mkdir "$RMOK_DIR/a.b_c-1" "$RMOK_DIR/real"
+RMOK_PRIV="$RMOK_DIR"
+[[ -d "/private$RMOK_DIR" ]] && RMOK_PRIV="/private$RMOK_DIR"
+RMOK_VF="$RMOK_DIR"
+RMOK_VF_MADE=""
+case "${TMPDIR:-}" in
+  /var/folders/*)
+    RMOK_VF=$(mktemp -d "${TMPDIR%/}/rmvf-XXXXXX")
+    RMOK_VF_MADE="$RMOK_VF"
+    ;;
+esac
 run_case "rm-rf-tmp-allow"          'rm -rf /tmp/build-x'                  allow
-run_case "rm-fr-private-tmp-allow"  'rm -fr /private/tmp/s/1/scratchpad/x' allow
-run_case "rm-rf-var-folders-allow"  'rm -rf /var/folders/ab/cd/T/x'        allow
-run_case "rm-rf-two-tmp-allow"      'rm -rf /tmp/a /private/tmp/b; ls'     allow
+run_case "rm-fr-private-tmp-allow"  "rm -fr $RMOK_PRIV/x"                  allow
+run_case "rm-rf-var-folders-allow"  "rm -rf $RMOK_VF/x"                    allow
+run_case "rm-rf-two-tmp-allow"      "rm -rf $RMOK_DIR/a $RMOK_PRIV/b; ls"  allow
+run_case "rm-rf-tmp-missing-parent-deny" "rm -rf $RMOK_DIR/missing/x"      deny
+# the parent is checked before the command runs, so a link made in the same command voids it
+run_case "rm-rf-tmp-ln-same-cmd-deny" 'ln -s / /tmp/x && rm -rf /tmp/x/etc' deny
+run_case "rm-rf-tmp-relink-deny" \
+  "rm -rf $RMOK_DIR/real && ln -s / $RMOK_DIR/real && rm -rf $RMOK_DIR/real/etc" deny
+run_case "rm-rf-tmp-mv-link-deny" \
+  "rm -rf $RMOK_DIR/real && mv $RMOK_DIR/up $RMOK_DIR/real && rm -rf $RMOK_DIR/real/etc" deny
+run_case "rm-rf-tmp-py-symlink-deny" \
+  "python3 -c 'import os; os.symlink(\"/\", \"$RMOK_DIR/real\")' && rm -rf $RMOK_DIR/real/etc" deny
 run_case "rm-rf-tmp-root-deny"      'rm -rf /tmp'                          deny
 run_case "rm-rf-tmp-slash-deny"     'rm -rf /private/tmp/'                 deny
 run_case "rm-rf-tmp-glob-deny"      'rm -rf /tmp/*'                        deny
 run_case "rm-rf-tmp-escape-deny"    'rm -rf /tmp/../..'                    deny
 run_case "rm-rf-tmp-dotseg-deny"    'rm -rf /tmp/x/../../etc'              deny
 # the carve-out is literal-only: anything the shell expands later is denied
-run_case "rm-rf-tmp-plain-allow"    'rm -rf /tmp/a.b_c-1/x.log'            allow
+run_case "rm-rf-tmp-plain-allow"    "rm -rf $RMOK_DIR/a.b_c-1/x.log"       allow
 run_case "rm-rf-tmp-brace-deny"     'rm -rf /tmp/{x,../../etc}'            deny
 run_case "rm-rf-tmp-backslash-deny" 'rm -rf /tmp/\.\./\.\./etc'            deny
 run_case "rm-rf-tmp-var-deny"       'rm -rf /tmp/$D'                       deny
@@ -2665,9 +2688,13 @@ run_case "rm-rf-tmp-trailing-deny"  'rm -rf /tmp/link/'                    deny
 # a symlink under /tmp that leaves the temp root: its parent is resolved before allowing
 RMLINK_DIR=$(mktemp -d /tmp/rmlink-XXXXXX)
 ln -s / "$RMLINK_DIR/up"
+ln -s "$RMOK_DIR/a.b_c-1" "$RMLINK_DIR/in"
 run_case "rm-rf-tmp-symlink-out-deny" "rm -rf $RMLINK_DIR/up/etc"          deny
+run_case "rm-rf-tmp-symlink-in-deny"  "rm -rf $RMLINK_DIR/in/x"            deny
 run_case "rm-rf-tmp-real-sub-allow"   "rm -rf $RMLINK_DIR/sub"             allow
-rm -f "$RMLINK_DIR/up" && rmdir "$RMLINK_DIR"
+rm -f "$RMLINK_DIR/up" "$RMLINK_DIR/in" && rmdir "$RMLINK_DIR"
+rmdir "$RMOK_DIR/a.b_c-1" "$RMOK_DIR/real" "$RMOK_DIR"
+[[ -n "$RMOK_VF_MADE" ]] && rmdir "$RMOK_VF_MADE"
 run_case "rm-rf-etc-deny"           'rm -rf /etc'                          deny
 run_case "rm-rf-usr-lib-deny"       'rm -rf /usr/lib'                      deny
 run_case "rm-rf-users-home-deny"    'rm -rf /Users/<name>'                 deny
