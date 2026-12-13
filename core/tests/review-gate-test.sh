@@ -29,7 +29,7 @@ unset AGENT_REVIEW_OVERRIDE
 # review-evidence-test.sh.
 export AGENT_AUTHOR_VENDOR=anthropic
 mkdir -p "$REPO/billing" "$REPO/src" "$AGENT_WORKERS_DIR"
-git -C "$REPO" init -q
+git -C "$REPO" init -q -b main || exit 1
 git -C "$REPO" config user.email "test@example.com"
 git -C "$REPO" config user.name "test"
 echo base > "$REPO/README.md"
