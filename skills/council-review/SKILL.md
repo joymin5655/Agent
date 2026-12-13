@@ -350,4 +350,5 @@ External failures never abort the review — the Claude lane carries it.
 
 The action buckets and agreement map adapt the synthesis step of the
 `interrogate` skill in cursor/plugins (pstack, MIT); the spec axis adapts
-`engineering/code-review` in mattpocock/skills (MIT).
+`engineering/code-review` in mattpocock/skills (MIT). Rewritten in this repo's
+own words.
