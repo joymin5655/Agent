@@ -54,15 +54,19 @@
 # findings text), so in the default review mode the hook denies EVERY tool call, local
 # reads and web search included (measured on agy 1.5.2, 2026-11-07: a hook deny does not
 # end the run and leaves no trace in denied_actions or the soft-deny notice, so the
-# success checks below are unaffected). With --web the hook answers "ask" — agy's own
-# permission rules decide; the hook never says "allow" — for exactly search_web, read from
+# success checks below are unaffected). With --web the hook gives no decision ({}) — agy's
+# own permission rules decide; the hook never says "allow" — for exactly search_web, read from
 # .toolCall.name with jq called by the absolute path resolved at write time, and denies
 # everything else (any other name, no name, no toolCall, unparseable input, more than one JSON document, a NUL byte, jq failure).
 # URL reads (read_url_content, read_url) are OFF: they are unmeasured and the hook cannot
 # restrict their URL argument, so a prompt-injected page could aim them at localhost or a
 # private-network address while the sandbox keeps the network open (README "Unmeasured").
-# --web therefore opens web search only, never page reads and never local files. Right after
-# the plugin is written the worker runs the hook once with search_web (must answer "ask")
+# --web therefore opens web search only, never page reads and never local files. agy 1.5.30
+# (measured 2026-12-13) turns a hook "ask" into a confirmation that headless mode soft-denies
+# (denied_actions [{"action":"custom","display_name":"WebSearch"}]), and no allow rule in
+# --settings clears it, so "ask" stopped every web run; {} leaves search_web to agy's own rules,
+# where it runs without a prompt (as "ask" did on 1.5.2). Right after
+# the plugin is written the worker runs the hook once with search_web (must answer {})
 # and once with run_command (must deny); anything else refuses to start (exit 2).
 # sandbox-exec is fail-closed: no sandbox-exec => refuse (unless the opt-out is set).
 #
@@ -380,7 +384,7 @@ cat > "$PROMPT_FILE"
 # every tool call and the hook is a static script that decides only from what was baked into
 # it at write time — never from environment variables, never needing the adapter or the
 # global plugin. Review mode (default): every tool call is denied. Web mode (--web): only
-# search_web answers "ask" (agy's own permission rules decide — the hook never answers
+# search_web gets no decision, {} (agy's own permission rules decide — the hook never answers
 # "allow"); everything else, including both URL tools and unparseable input, is denied.
 # Fail closed: a worker that cannot write it refuses to start, and never gets the API key.
 DENY_DIR="$WORK_DIR/.agents/plugins/agent-worker-deny"
@@ -391,7 +395,7 @@ write_deny_plugin() {
     if [[ $WEB -eq 1 ]]; then
         cat > "$DENY_DIR/deny.sh" <<'WEBSH' || return 1
 #!/bin/sh
-# web worker: only web search may reach agy's own permission rules ("ask"); URL reads are off.
+# web worker: only web search may reach agy's own permission rules ({}); URL reads are off.
 # Only .toolCall.name counts (an args payload naming a tool changes nothing); any failure denies.
 if [ "${1:-}" = Stop ]; then cat >/dev/null; printf '%s\n' '{"decision":"stop"}'; exit 0; fi
 # Input goes through tr first: jq stops at a raw NUL byte and succeeds, so a NUL could hide a
@@ -399,9 +403,9 @@ if [ "${1:-}" = Stop ]; then cat >/dev/null; printf '%s\n' '{"decision":"stop"}'
 # byte-wise (LC_ALL=C): in a UTF-8 locale macOS tr stops at an invalid byte and passes on only
 # the part before it. sh has no pipefail, so a failed or missing tr sends a \001 byte to jq
 # instead (-> deny); the self-test then refuses to start.
-verdict=$( { LC_ALL=C /usr/bin/tr '\000' '\001' || printf '\001'; } | @JQ@ -r 'if (.toolCall | type) == "object" and (.toolCall.name | type) == "string" and (.toolCall.name | IN("search_web")) then "ask" else "deny" end' 2>/dev/null) || verdict=deny
-if [ "$verdict" = ask ]; then
-    printf '%s\n' '{"decision":"ask"}'
+verdict=$( { LC_ALL=C /usr/bin/tr '\000' '\001' || printf '\001'; } | @JQ@ -r 'if (.toolCall | type) == "object" and (.toolCall.name | type) == "string" and (.toolCall.name | IN("search_web")) then "pass" else "deny" end' 2>/dev/null) || verdict=deny
+if [ "$verdict" = pass ]; then
+    printf '%s\n' '{}'
 else
     printf '%s\n' '{"decision":"deny","reason":"web worker: only web search is allowed"}'
 fi
@@ -452,7 +456,7 @@ fi
 if [[ $WEB -eq 1 ]]; then
     # Self-test the generated web hook: a jq too old for the expression (or broken) would
     # make it deny everything, or worse answer something unintended. Fail closed.
-    if [[ "$(printf '%s' '{"toolCall":{"name":"search_web"}}' | "$DENY_DIR/deny.sh" PreToolUse 2>/dev/null)" != '{"decision":"ask"}' ]] \
+    if [[ "$(printf '%s' '{"toolCall":{"name":"search_web"}}' | "$DENY_DIR/deny.sh" PreToolUse 2>/dev/null)" != '{}' ]] \
        || [[ "$(printf '%s' '{"toolCall":{"name":"run_command"}}' | "$DENY_DIR/deny.sh" PreToolUse 2>/dev/null)" != '{"decision":"deny",'* ]]; then
         rm -rf "$WORK_DIR"
         echo "antigravity-worker: web hook self-test failed — jq too old or broken?" >&2

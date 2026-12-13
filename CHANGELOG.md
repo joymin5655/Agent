@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-13
+
+### Fixed
+- `antigravity-worker.sh --web`: the web hook answers `{}` (no decision) for `search_web` instead of
+  `{"decision":"ask"}`. On agy 1.5.30 a hook "ask" became a confirmation that headless mode
+  soft-denies (`denied_actions` custom/WebSearch), so every Gemini web research run
+  (`research-google`) ended empty and fell back; `{}` leaves `search_web` to agy's own rules, where
+  it runs with no prompt. Every other tool call is still denied, and the hook still never answers
+  `allow`.
+
 ## [0.16.1] - 2026-12-13
 
 ### Changed
