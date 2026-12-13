@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Gemini first, Codex last (2026-12-13): `call-worker.sh` passes `--tier <ROLE_TIER>` to the usage
+  policy together with `--accounts` (never alone); `advisor-writing-google` moves to TOP;
+  `second-opinion-verify` moves from codex to gemini TOP (its evidence is piped on stdin) with a codex fallback;
+  `/council-review` presents the Gemini lane as the 2nd opinion and Codex as the 3rd and final one.
+  The usage policy must accept `--tier` before this ships.
+
 ## [0.16.0] - 2026-12-05
 
 ### Added
