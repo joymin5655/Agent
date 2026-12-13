@@ -377,15 +377,15 @@ the `Stop` hook always answers `{"decision":"stop"}`.
 | mode | tool call | hook answer |
 |---|---|---|
 | review (default) | any | `{"decision":"deny","reason":"review worker: tools are disabled"}` |
-| `--web` | `.toolCall.name` is exactly `search_web` | `{"decision":"ask"}` — agy's own permission rules decide; the worker never answers `allow` |
+| `--web` | `.toolCall.name` is exactly `search_web` | `{}` (no decision) — agy's own permission rules decide; the worker never answers `allow` |
 | `--web` | any other name (including `read_url_content` and `read_url`), empty or missing name, missing `toolCall`, unparseable input, more than one JSON document, a NUL byte, jq failure | `{"decision":"deny","reason":"web worker: only web search is allowed"}` |
 
 Only `.toolCall.name` counts: an args payload containing `"name":"search_web"` does not turn a
-`run_command` into `ask`. The web hook reads the name with `jq` called by the absolute path
+`run_command` into a pass. The web hook reads the name with `jq` called by the absolute path
 resolved when the file is written; a path that fails the same character allowlist as the scratch
 directory refuses `--web` (exit 2). The plugin is still fail-closed: not written means no start
 and no API key. In `--web` mode the worker also runs the generated hook once with a `search_web`
-call (must print exactly the `ask` line) and once with `run_command` (must print a deny line)
+call (must print exactly `{}`) and once with `run_command` (must print a deny line)
 before agy starts; any other result (a jq too old for the expression, say) exits 2 with "web hook
 self-test failed".
 
@@ -405,6 +405,14 @@ plugin hook):
   tool is safe for the worker's success checks;
 - `{"decision":"ask"}` hands the call to agy's own permission rules, and `search_web` then ran
   headless with no approval on two different accounts.
+
+Re-measured on agy 1.5.30, 2026-12-13: a hook `{"decision":"ask"}` now raises a tool confirmation
+that headless mode soft-denies — the envelope ends SUCCESS with an empty response and
+`denied_actions: [{"action":"custom","display_name":"WebSearch"}]` — on both accounts, and neither
+`--settings` allow rule `custom(WebSearch)` nor `custom({"pluginID":"agent-worker-deny"})(WebSearch)`
+cleared it. A hook answering `{}` (no decision) leaves `search_web` to agy's own rules, and the
+same web prompt then ran headless with no approval and a normal answer, so the web hook answers
+`{}`. Every other tool call is still denied.
 
 Unmeasured: `read_url_content` was never called by the model, so **URL reading is off** in `--web`
 (both `read_url_content` and `read_url` are denied). The hook cannot restrict a URL tool's argument,

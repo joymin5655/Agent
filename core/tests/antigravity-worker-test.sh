@@ -649,7 +649,7 @@ jq -e . "$TMP/plug-rev/plugin.json" >/dev/null 2>&1; check "review-plugin-json-v
 rm -rf "$TMP/plug-web"; : > "$ENVREC"
 printf 'x' | PLUG_SAVE="$TMP/plug-web" ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --tier mid --web >/dev/null 2>&1
 check "web-hook-matcher-all" '.*' "$(jq -r '.["agent-worker-deny"].PreToolUse[0].matcher' "$TMP/plug-web/hooks.json")"
-check "web-hook-asks[search_web]" '{"decision":"ask"}' "$(hook "$TMP/plug-web" PreToolUse '{"toolCall":{"name":"search_web","args":{}}}')"
+check "web-hook-no-decision[search_web]" '{}' "$(hook "$TMP/plug-web" PreToolUse '{"toolCall":{"name":"search_web","args":{}}}')"
 # URL tools are off until measured: the hook cannot restrict their URL argument
 for n in read_url_content read_url read_file run_command write_to_file browser_subagent '' view_file search_web_extra 'search_web
 x'; do
@@ -664,7 +664,7 @@ check "web-hook-denies[empty-stdin]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreTool
 check "web-hook-denies[args-name-spoof]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse '{"toolCall":{"name":"run_command","args":{"name":"search_web"}}}')"
 check "web-hook-stop" '{"decision":"stop"}' "$(hook "$TMP/plug-web" Stop '{}')"
 jq -e . "$TMP/plug-web/plugin.json" >/dev/null 2>&1; check "web-plugin-json-valid" 0 $?
-# stdin that is not exactly one object naming search_web denies (never a leading ask)
+# stdin that is not exactly one object naming search_web denies (never a leading {})
 check "web-hook-denies[two-documents]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse '{"toolCall":{"name":"search_web"}}{"toolCall":{"name":"run_command"}}')"
 check "web-hook-denies[object-then-garbage]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse '{"toolCall":{"name":"search_web"}} garbage')"
 check "web-hook-denies[top-level-array]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse '[{"toolCall":{"name":"search_web"}}]')"
@@ -675,11 +675,11 @@ check "web-hook-denies[top-level-null]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreT
 nul_hook() { "$@" | "$TMP/plug-web/deny.sh" PreToolUse 2>/dev/null | tr -d '\n'; }
 check "web-hook-denies[nul-then-second-document]" "$DENY_WEB" "$(nul_hook printf '{"toolCall":{"name":"search_web"}}\000{"toolCall":{"name":"run_command"}}')"
 check "web-hook-denies[nul-after-document]" "$DENY_WEB" "$(nul_hook printf '{"toolCall":{"name":"search_web"}}\000')"
-check "web-hook-asks[clean-search_web-control]" '{"decision":"ask"}' "$(nul_hook printf '{"toolCall":{"name":"search_web"}}')"
+check "web-hook-no-decision[clean-search_web-control]" '{}' "$(nul_hook printf '{"toolCall":{"name":"search_web"}}')"
 # an invalid byte under a UTF-8 locale: macOS tr would stop there and pass on only the first
 # document, so the hook runs tr byte-wise (LC_ALL=C) and a failed tr still denies
 check "web-hook-denies[utf8-locale-invalid-byte-then-second-document]" "$DENY_WEB" "$(export LC_ALL=en_US.UTF-8; nul_hook printf '{"toolCall":{"name":"search_web"}}\377{"toolCall":{"name":"run_command"}}')"
-check "web-hook-asks[utf8-locale-clean-search_web-control]" '{"decision":"ask"}' "$(export LC_ALL=en_US.UTF-8; nul_hook printf '{"toolCall":{"name":"search_web"}}')"
+check "web-hook-no-decision[utf8-locale-clean-search_web-control]" '{}' "$(export LC_ALL=en_US.UTF-8; nul_hook printf '{"toolCall":{"name":"search_web"}}')"
 # the hook calls jq by an absolute path baked in at write time, and never answers "allow"
 jqline="$(grep -o "'/[^']*jq'" "$TMP/plug-web/deny.sh" | head -n 1)"
 [[ "$jqline" == "'$(command -v jq)'" ]]; check "web-hook-jq-absolute-path-baked-in" 0 $?
