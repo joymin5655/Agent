@@ -507,18 +507,35 @@ check "watchdog-143-with-quota-line-unchanged" 143 "$(run_text "quota exceeded" 
 CW_REG="$TMP/cw-backends.json"
 cat > "$CW_REG" <<JSON
 { "version": 1,
-  "roles": { "probe": { "backend": "antigravity", "fallback": null } },
+  "roles": { "probe": { "backend": "antigravity", "fallback": null, "readonly": true } },
   "backends": { "antigravity": { "connection": "cli", "cmd": ["$WORKER", "--tier", "mid"], "timeout_s": 30 } } }
 JSON
+# Exercise the dispatcher with a test-only policy, as in call-worker-test.sh.
+# This probe has no provider account. Refuse any real CLI or other registry.
+CW_POLICY="$TMP/probe-policy"
+cat > "$CW_POLICY" <<'POLICY'
+#!/usr/bin/env bash
+set -eu
+dir="${0%/*}"
+[[ "$#" == 7 && "$1 $2 $3 $4 $5 $6" == "check --lane antigravity --role probe --hold" ]] || exit 75
+[[ "$AGENT_BACKENDS_FILE" == "$dir/cw-backends.json" && "$(command -v agy)" == "$dir/bin/agy" ]] || exit 75
+[[ "$AGY_STUB_MODE" != policy_denied ]] || exit 75
+printf '%s\n' "$AGY_STUB_MODE" >> "$dir/probe.calls"
+POLICY
+chmod 700 "$CW_POLICY"
 cw_status() {  # cw_status <stub-mode> -> prints "<dispatcher rc> <capture status>"
   local mode="$1" wd="$TMP/cw-workers-$1" rc
   rm -rf "$wd"
   printf 'x' | AGY_STUB_MODE="$mode" ANTIGRAVITY_TIERS_FILE="$TIERS" AGENT_BACKENDS_FILE="$CW_REG" \
-    AGENT_WORKERS_DIR="$wd" AGENT_LOGS_DIR="$TMP/cw-logs" AGENT_WORKER_YES=1 \
+    AGENT_WORKERS_DIR="$wd" AGENT_LOGS_DIR="$TMP/cw-logs" \
+    AGENT_WORKER_POLICY_CMD="$CW_POLICY" AGENT_WORKER_YES=0 \
     bash "$REPO_ROOT/core/infra/call-worker.sh" probe >/dev/null 2>&1
   rc=$?
   echo "$rc $(sed -n 's/^status: //p' "$wd"/*.md 2>/dev/null | head -n 1)"
 }
+: > "$RECORD"
+check "call-worker-policy-denied" "127 unavailable" "$(cw_status policy_denied)"
+check_true "call-worker-denied-never-started-agy" test ! -s "$RECORD"
 check "call-worker-quota-capture-rate-limited" "1 rate-limited" "$(cw_status quota_stderr)"
 check "call-worker-generic-failure-capture-failed" "1 failed" "$(cw_status fail1)"
 # agy's print timeout (section h) lands as `timeout`, an empty SUCCESS as failed;
@@ -526,6 +543,7 @@ check "call-worker-generic-failure-capture-failed" "1 failed" "$(cw_status fail1
 check "call-worker-print-timeout-capture-timeout" "124 timeout" "$(cw_status print_timeout)"
 check "call-worker-empty-response-capture-failed" "1 failed" "$(cw_status empty_response)"
 check "call-worker-success-capture-complete" "0 complete" "$(cw_status success)"
+check "call-worker-probe-policy-checked-each-case" 5 "$(grep -c . "$TMP/probe.calls")"
 
 echo
 echo "=== (f) no stray grok-worker reference in the antigravity adapter ==="
