@@ -262,8 +262,8 @@ shared blind spot doesn't survive review.
 - **SSOT (machine-readable): `core/infra/backends.json`** — role → backend →
   CLI argv. Roles shipped: `second-opinion-review`
   (codex, the 3rd and final review opinion) and `second-opinion-verify`
-  (gemini TOP, claim and evidence piped on stdin; no fallback — an absent lane is
-  reported absent, never substituted),
+  (gemini TOP, claim and evidence piped on stdin; falls back to codex only when
+  Gemini cannot run — what happens after a Codex answer is decided then),
   `third-opinion-review` (gemini, the 2nd review opinion) and `cross-review` (codex, falls back to the
   host's `claude` CLI — see "Cross-company review" below). `research-google`
   (gemini, MID, `args_extra: ["--web"]`, no fallback, not a council voting lane)

@@ -159,8 +159,9 @@ rubric design, the deterministic half being the commit hook.
 
 **Optional flag `--second-opinion`** — attach a cross-vendor opinion as
 additional evidence input to this pass. The opinion comes from the Gemini lane
-(`second-opinion-verify`, Google, TOP tier; Codex is reserved for the last review
-opinion in `/council-review`). That worker has every tool denied and cannot read
+(`second-opinion-verify`, Google, TOP tier). Codex answers only when Gemini cannot
+run (registry fallback; what to do after a Codex answer is decided then), and it stays
+the last review opinion in `/council-review`. That worker has every tool denied and cannot read
 repository files, so the stdin prompt must carry everything it judges: the claim, the
 diff, and the artifacts (test output, file excerpts). Ask the user for cost approval, then:
 

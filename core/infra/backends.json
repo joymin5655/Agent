@@ -20,10 +20,10 @@
     "second-opinion-verify": {
       "backend": "gemini",
       "tier": "TOP",
-      "fallback": null,
+      "fallback": "codex",
       "readonly": true,
-      "comment": "verify-completion --second-opinion: the claim and its diff/artifacts are piped in on stdin (skills/verify-completion/SKILL.md), so the all-tools-denied gemini worker needs no file access. Moved from codex to gemini on 2026-12-13 (Gemini first, Codex last). The role name is an internal id and is unchanged.",
-      "fallback_comment": "no fallback: a fallback on another vendor would silently change the vote's vendor, so an absent lane is reported absent instead (same rule as third-opinion-review)."
+      "comment": "verify-completion --second-opinion: the claim and its diff/artifacts are piped in on stdin (skills/verify-completion/SKILL.md), so the all-tools-denied gemini worker needs no file access. Moved from codex to gemini on 2026-12-13 (Gemini first, Codex last). The role name is an internal id and is unchanged. Codex answers only when Gemini cannot run (call-worker tries the fallback when the primary ends non-zero); what to do after a Codex answer is decided then.",
+      "fallback_comment": "codex on purpose: this is a single second opinion, not a voting lane, and the capture header records which vendor actually answered."
     },
     "implementer": {
       "backend": "codex",
