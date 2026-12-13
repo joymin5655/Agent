@@ -1,6 +1,6 @@
 ---
 name: council-review
-description: Multi-vendor code review council — runs the Claude code-reviewer agent alongside external opinions (gemini as the 2nd opinion, codex as the 3rd and final one) in parallel, then synthesizes with citation verification, source tagging, and disagreement surfacing. NOT a completion gate (that is /verify-completion), NOT a security audit (security findings route to security-reviewer), NOT plan or design documents (that is writing-critique --design in the extras plugin), and NOT free for the gemini/codex lanes — those are CLI calls on a vendor subscription, approved by a usage-policy command while they fit inside it and by the user otherwise.
+description: Multi-vendor code review council — runs the Claude code-reviewer agent alongside external opinions (gemini 2nd, codex 3rd and final) in parallel, then synthesizes with citation verification, source tagging, and disagreement surfacing. NOT a completion gate (that is /verify-completion), NOT a security audit (security findings route to security-reviewer), NOT plan or design documents (that is writing-critique --design in the extras plugin), and NOT free for the gemini/codex lanes — those are CLI calls on a vendor subscription, approved by a usage-policy command while they fit inside it and by the user otherwise.
 when_to_use: User wants a code review with independent cross-vendor opinions — "council review", "get a second opinion on this diff", "review with gemini/codex", `/council-review [--staged|--head|<range>]`; 한국어 "교차 리뷰", "다른 AI로 검토", "council 리뷰" — or `council-escalation-gate.py` denied a plain code-reviewer dispatch because the diff is council-scale (core/infra/council-threshold.sh). Applies even when the diff is pasted inline or you could review it yourself — a same-vendor self-review is not a second opinion.
 tools: Bash, Read, Grep, Glob, Agent
 ---
@@ -22,11 +22,7 @@ actual code (not to the reviewers) drops what was hallucinated.
 | `third-opinion-review` | google (gemini, via antigravity) | architecture & consistency | `core/infra/call-worker.sh` | yes (when lane enabled) |
 | `second-opinion-review` | openai (codex) | implementation correctness | `core/infra/call-worker.sh` | yes |
 
-Seating order: the Claude `code-reviewer` is the 1st opinion, the Gemini lane
-(`third-opinion-review`) is the **2nd opinion** and is called first, and the Codex lane
-(`second-opinion-review`) is the **3rd and final opinion**. The role names are internal
-ids and keep their old numbering; only the order users see and the order of the report
-changed (2026-12-13: Gemini first for most work, Codex last).
+Order: `code-reviewer` 1st, Gemini 2nd (called first), Codex 3rd and final; role ids unchanged.
 
 Lane SSOT is `core/infra/backends.json`. A disabled lane (e.g. one whose CLI
 or preflight is missing, or one the caller's env lists in `AGENT_WORKER_DISABLE`)
@@ -34,8 +30,7 @@ refuses loudly at dispatch; report it as absent —
 never substitute another vendor for it (a fallback that shares a seated
 vendor would fake the independence signal).
 
-A lane whose vendor quota is exhausted mid-review (e.g. the Google account's
-Antigravity quota) surfaces `status: rate-limited` and the council **fails
+A lane whose vendor quota is exhausted mid-review surfaces `status: rate-limited` and the council **fails
 open** — the review proceeds without that lane, the lane status line says
 "rate-limited, retry later", and no upgrade prompt is put to the user.
 
@@ -64,9 +59,8 @@ python3 "$CEG" --council-flag set
 This is the escape hatch `council-escalation-gate.py` checks first (TTL
 `AGENT_COUNCIL_ACTIVE_TTL_S`, default 300s, bound to this diff's hash) —
 without it, the same gate that routed the caller here would also deny the
-council's own internal code-reviewer dispatch. Clear it again in step 6 once
-the run is done — the flag only needs to cover this one dispatch, and a
-still-fresh flag left behind would silently un-gate a later, unrelated diff.
+council's own internal code-reviewer dispatch. Clear it in step 6 (a flag left
+behind would un-gate a later, unrelated diff).
 
 ### 1. Assemble the target
 
@@ -103,11 +97,11 @@ Each voting external lane's prompt = its **lens preamble** + the shared core
 lanes reading one diff through different questions surface more than two
 copies of the same question):
 
-- **gemini lens** (`third-opinion-review`, the 2nd opinion) — architecture & consistency:
+- **gemini lens** (`third-opinion-review`) — architecture & consistency:
   "is this diff built the way the system is built?" Design and simplification
   opportunities, API/contract coherence, doc–code drift, cross-file
   consistency, naming.
-- **codex lens** (`second-opinion-review`, the 3rd and final opinion) — implementation
+- **codex lens** (`second-opinion-review`) — implementation
   correctness: "does this diff do what it intends?" Logic errors, edge cases,
   off-by-one, error handling, concurrency, regressions.
 
@@ -127,12 +121,11 @@ With `AGENT_WORKER_POLICY_CMD` set, do not ask up front: `call-worker.sh` asks t
 usage-policy command before each external lane, every time, even with
 `AGENT_WORKER_YES=1`. Exit 0 runs the lane; a cap (policy exit 75) skips it as
 `unavailable: capped` (exit 127, lane absent) and YES does not reopen it. Only the lanes
-that came back exit 3 (the policy said no, or it failed closed) go to the user, ONCE,
+that came back exit 3 go to the user, ONCE,
 together. Without a policy command nobody has approved the spend: ask the user ONCE, as
 their own money decision, for the external lanes about to run (2: gemini and codex).
 Only on approval set `AGENT_WORKER_YES=1` — per-invocation, never exported into the
-session (the env-only gate contract in call-worker.sh: the session that owns the user
-relationship asks first).
+session (call-worker.sh's env-only gate contract).
 
 **Approval declined**: skip every external lane that needed it and report it absent; with
 no external lane run, the report opens with the single-vendor line (step 5). Detail in
@@ -250,10 +243,8 @@ table (reference.md) keys off them. Each lane's `timeout_s` in backends.json is 
      claims stay security-reviewer's.
 6. **Source tagging**: `[claude]` `[gemini]` `[codex]`. Findings reached
    independently by ≥2 seated vendors are marked **high-signal** and listed
-   first. Within any group, list `[gemini]` findings before `[codex]` ones (Gemini is the
-   2nd opinion, Codex the 3rd and final). Lenses don't weaken this rule — a defect two lanes reached through
-   *different* questions is, if anything, stronger agreement than two copies of
-   the same question would give.
+   first. List `[gemini]` before `[codex]` findings. Lenses don't weaken this rule: two lanes reaching a defect through
+   *different* questions is stronger agreement, not weaker.
 7. **Disagreements**: where seated lanes conflict, show both positions and
    adjudicate with a stated reason — against the code, not against authority.
 8. **Action bucket**: give every surviving finding exactly one bucket, separate
@@ -359,5 +350,4 @@ External failures never abort the review — the Claude lane carries it.
 
 The action buckets and agreement map adapt the synthesis step of the
 `interrogate` skill in cursor/plugins (pstack, MIT); the spec axis adapts
-`engineering/code-review` in mattpocock/skills (MIT). Rewritten in this repo's
-own words.
+`engineering/code-review` in mattpocock/skills (MIT).
