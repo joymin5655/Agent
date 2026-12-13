@@ -43,7 +43,12 @@
 #     and is asked per candidate backend right before it would run, WHETHER OR NOT
 #     AGENT_WORKER_YES=1 is set:
 #         "$AGENT_WORKER_POLICY_CMD" check --lane <vendor> --role <role> --hold <pid>
-#     A backend with "account_slots": true in the registry is asked with --accounts appended.
+#     A backend with "account_slots": true in the registry is asked with --accounts appended,
+#     and, when the role carries a tier (MID|TOP in the registry), with --tier <tier> after it:
+#         "$AGENT_WORKER_POLICY_CMD" check --lane <vendor> --role <role> --hold <pid> --accounts --tier <tier>
+#     so the policy can pick an account that serves that tier. --tier is never sent without
+#     --accounts, and a tierless role is asked without it. A policy that does not accept --tier
+#     answers bad_args (exit not 0/3/75) and the lane fails closed like any bad answer.
 #     exit 0  = go ahead (approval "policy"); for such a backend its JSON stdout may carry
 #               "account": "<name>" (^[a-z][a-z0-9]{0,15}$) = run on that local account: the
 #               name reaches ONLY that candidate's preflight and worker as AGENT_WORKER_ACCOUNT
@@ -310,6 +315,7 @@ policy_gate() {
     if [[ "$(jq -r --arg b "$name" '.backends[$b].account_slots == true' "$BACKENDS_FILE" 2>/dev/null || true)" == "true" ]]; then
         want_accounts=1
         pargs+=(--accounts)
+        [[ -n "$ROLE_TIER" ]] && pargs+=(--tier "$ROLE_TIER")
     fi
     out="$(mktemp)"; err="$(mktemp)"
     ( umask "$CALLER_UMASK"

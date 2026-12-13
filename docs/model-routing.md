@@ -260,9 +260,11 @@ opinion** — a different vendor's model judging the same diff or claim, so a
 shared blind spot doesn't survive review.
 
 - **SSOT (machine-readable): `core/infra/backends.json`** — role → backend →
-  CLI argv. Roles shipped: `second-opinion-review` and `second-opinion-verify`
-  (codex, no fallback — an absent lane is reported absent, never substituted),
-  `third-opinion-review` (gemini) and `cross-review` (codex, falls back to the
+  CLI argv. Roles shipped: `second-opinion-review`
+  (codex, the 3rd and final review opinion) and `second-opinion-verify`
+  (gemini TOP, claim and evidence piped on stdin; no fallback — an absent lane is
+  reported absent, never substituted),
+  `third-opinion-review` (gemini, the 2nd review opinion) and `cross-review` (codex, falls back to the
   host's `claude` CLI — see "Cross-company review" below). `research-google`
   (gemini, MID, `args_extra: ["--web"]`, no fallback, not a council voting lane)
   is open-web research and fact-checking with cited URLs: the antigravity worker's
@@ -426,10 +428,10 @@ shared blind spot doesn't survive review.
 - **Consumption**: `/verify-completion --second-opinion` attaches the capture
   as evidence input to the semantic judge; the gate logic itself is unchanged
   (a second opinion informs the verdict, it never replaces the judge).
-  `/council-review` consumes the review roles in parallel — codex
-  (`second-opinion-review`, implementation-correctness lens) + gemini
-  (`third-opinion-review`, architecture/consistency lens) beside the Claude
-  `code-reviewer` agent — and synthesizes with citation verification against
+  `/council-review` consumes the review roles in parallel — gemini
+  (`third-opinion-review`, architecture/consistency lens, the 2nd opinion) + codex
+  (`second-opinion-review`, implementation-correctness lens, the 3rd and final
+  opinion) beside the Claude `code-reviewer` agent — and synthesizes with citation verification against
   the actual files. Lens preambles (emphasis, not permission) live in
   `skills/council-review/SKILL.md` step 1.
 - **Conditional council auto-escalation (2026-08-20).** A council-scale diff

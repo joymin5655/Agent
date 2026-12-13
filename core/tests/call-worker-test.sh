@@ -1637,10 +1637,10 @@ xai_reset; make_policy 75 '{"reason":"weekly cap reached"}'
 cwx - cross-review AGENT_WORKER_POLICY_CMD="$POLICY" AGENT_AUTHOR_VENDOR=anthropic; rc=$?
 cap="$(newest_cap)"
 if [[ $rc -eq 127 && "$(ncalls codex)" == 0 && "$(ncalls claude)" == 0 && "$(ncalls policy)" == 1 ]] \
-   && grep -q '^check --lane openai --role cross-review --hold [0-9]* --accounts$' "$MARKERS/policy.calls" \
+   && grep -q '^check --lane openai --role cross-review --hold [0-9]* --accounts --tier TOP$' "$MARKERS/policy.calls" \
    && grep -q "^status: unavailable$" "$cap" \
    && grep -q "^fallback_reason: primary 'codex' unavailable (capped: weekly cap reached)$" "$cap"; then
-    ok "shipped cross-review, author anthropic, codex capped — claude is the author's own: exit 127, single-company review (the shipped codex backend has account slots, so the policy is asked with --accounts)"
+    ok "shipped cross-review, author anthropic, codex capped — claude is the author's own: exit 127, single-company review (the shipped codex backend has account slots, so the policy is asked with --accounts and the role's --tier)"
 else
     bad "shipped cross-review/anthropic/capped" "rc=$rc policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)] cap=$(head -n 9 "$cap" 2>/dev/null | tr '\n' '|')"
 fi
@@ -1679,11 +1679,13 @@ cat > "$REG8" <<'JSON'
   "roles": {
     "acc":   { "backend": "agya",   "tier": "TOP", "fallback": null },
     "plain": { "backend": "plainb", "tier": "TOP", "fallback": null },
+    "notier": { "backend": "agya", "fallback": null },
+    "midr":  { "backend": "agya", "tier": "MID", "fallback": null },
     "two":   { "backend": "agya",   "tier": "TOP", "fallback": "agyb" }
   },
   "backends": {
     "agya":   { "vendor": "google", "connection": "cli", "enabled": true, "cmd": ["agy-a"],
-                "tier_args": { "TOP": [] }, "preflight": ["pf-acc"], "account_slots": true, "timeout_s": 30 },
+                "tier_args": { "TOP": [], "MID": [] }, "preflight": ["pf-acc"], "account_slots": true, "timeout_s": 30 },
     "agyb":   { "vendor": "openai", "connection": "cli", "enabled": true, "cmd": ["agy-b"],
                 "tier_args": { "TOP": [] }, "preflight": ["pf-acc"], "account_slots": true, "timeout_s": 30 },
     "plainb": { "vendor": "google", "connection": "cli", "enabled": true, "cmd": ["plain-cli"],
@@ -1718,7 +1720,7 @@ acc_reset; acc_answer google '{"account":"second"}'
 acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
 cap="$(newest_cap)"
 if [[ $rc -eq 0 && "$(acct_of agy-a)" == "second," ]] \
-   && grep -q '^check --lane google --role acc --hold [0-9]* --accounts$' "$MARKERS/policy.calls" \
+   && grep -q '^check --lane google --role acc --hold [0-9]* --accounts --tier TOP$' "$MARKERS/policy.calls" \
    && [[ "$(cat "$MARKERS/pf.acct")" == "agya second" ]] \
    && grep -q "^account: second$" "$cap"; then
     ok "account — policy asked with --accounts; worker and preflight both see AGENT_WORKER_ACCOUNT=second; header names it"
@@ -1737,6 +1739,33 @@ if [[ $rc -eq 0 && "$(acct_of plain-cli)" == "<unset>," ]] \
     ok "account — a backend without account_slots: no --accounts, the answer is ignored, worker and preflight see no account"
 else
     bad "no account_slots" "rc=$rc worker=[$(acct_of plain-cli)] policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)]"
+fi
+
+# 14b2. --tier <ROLE_TIER> is sent only together with --accounts: MID and TOP roles carry their
+# tier, a tierless role is asked with --accounts alone, a backend without account_slots gets neither
+for r in midr:MID acc:TOP; do
+    acc_reset; acc_answer google '{"account":"second"}'
+    acc_cwx "${r%%:*}" AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+    if [[ $rc -eq 0 ]] && grep -q "^check --lane google --role ${r%%:*} --hold [0-9]* --accounts --tier ${r##*:}\$" "$MARKERS/policy.calls"; then
+        ok "account — role tier ${r##*:}: policy asked with --accounts --tier ${r##*:}"
+    else
+        bad "tier ${r##*:}" "rc=$rc policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)]"
+    fi
+done
+acc_reset; acc_answer google '{"account":"second"}'
+acc_cwx notier AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+if [[ $rc -eq 0 ]] && grep -q '^check --lane google --role notier --hold [0-9]* --accounts$' "$MARKERS/policy.calls" \
+   && ! grep -q -- '--tier' "$MARKERS/policy.calls"; then
+    ok "account — tierless role: --accounts without --tier"
+else
+    bad "tierless role" "rc=$rc policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)]"
+fi
+acc_reset; acc_answer google '{"account":"second"}'
+acc_cwx plain AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+if [[ $rc -eq 0 ]] && ! grep -q -- '--tier\|--accounts' "$MARKERS/policy.calls"; then
+    ok "account — no account_slots: --tier is never sent without --accounts"
+else
+    bad "tier without accounts" "rc=$rc policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)]"
 fi
 
 # 14c. a policy answer that is not an account name fails closed (exit 3), the worker never runs
@@ -1858,7 +1887,7 @@ cap="$(newest_cap)"
 if [[ $rc -eq 0 && "$(acct_of agy-a)" == "second," && "$(acct_of agy-b)" == "<unset>," ]] \
    && [[ "$(cat "$MARKERS/pf.acct")" == "$(printf 'agya second\nagyb <unset>')" ]] \
    && grep -q "^backend: agyb$" "$cap" && ! grep -q '^account:' "$cap" \
-   && [[ "$(grep -c -- '--accounts$' "$MARKERS/policy.calls")" == 2 ]]; then
+   && [[ "$(grep -c -- '--accounts --tier TOP$' "$MARKERS/policy.calls")" == 2 ]]; then
     ok "account — two candidates: the first's account does not leak to the fallback (both asked with --accounts)"
 else
     bad "account leak to fallback" "rc=$rc a=[$(acct_of agy-a)] b=[$(acct_of agy-b)] pf=[$(tr '\n' '|' < "$MARKERS/pf.acct")]"

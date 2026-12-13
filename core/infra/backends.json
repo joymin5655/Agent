@@ -18,10 +18,11 @@
       "fallback_comment": "no fallback: a fallback on another vendor would silently change the vote's vendor, so an absent lane is reported absent instead (same rule as third-opinion-review)."
     },
     "second-opinion-verify": {
-      "backend": "codex",
+      "backend": "gemini",
       "tier": "TOP",
       "fallback": null,
       "readonly": true,
+      "comment": "verify-completion --second-opinion: the claim and its diff/artifacts are piped in on stdin (skills/verify-completion/SKILL.md), so the all-tools-denied gemini worker needs no file access. Moved from codex to gemini on 2026-12-13 (Gemini first, Codex last). The role name is an internal id and is unchanged.",
       "fallback_comment": "no fallback: a fallback on another vendor would silently change the vote's vendor, so an absent lane is reported absent instead (same rule as third-opinion-review)."
     },
     "implementer": {
@@ -56,10 +57,10 @@
     },
     "advisor-writing-google": {
       "backend": "gemini",
-      "tier": "MID",
+      "tier": "TOP",
       "fallback": null,
       "readonly": true,
-      "comment": "writing-critique's google critic, MID tier (the google lane's quota is the tighter one). fallback deliberately null for the same reason as advisor-writing-openai."
+      "comment": "writing-critique's google critic, TOP tier (two Google accounts now exist, one of which serves TOP). fallback deliberately null for the same reason as advisor-writing-openai."
     },
     "research-google": {
       "backend": "gemini",
