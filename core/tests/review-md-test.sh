@@ -175,6 +175,8 @@ grep -qF 'icon@2x.png' "$WORK/hp.md" && grep -qF "app${U}/Controller.php" "$WORK
 python3 "$RM" build --repo "$R" --records-dir "$REC" --public --out "$WORK/pub.md" >/dev/null 2>"$WORK/pub.err"
 [[ $? -eq 0 ]] && grep -q 'ignores' "$WORK/pub.err" && ok "--public ignores --records-dir with a warning (rc 0)" \
   || bad "--public ignores --records-dir with a warning (rc 0)" "$(cat "$WORK/pub.err")"
+head -1 "$WORK/pub.md" | grep -qE ' blocks=0 public -->$' && ok "--public marks the marker line" \
+  || bad "--public marks the marker line" "$(head -1 "$WORK/pub.md")"
 # --records-dir without --gh still checks visibility via origin; only a confirmed private repo uses records
 FAKE_GH_MODE=public PATH="$FAKE:$PATH" python3 "$RM" build --repo "$R" --records-dir "$REC" --out "$WORK/pv.md" >/dev/null 2>&1
 [[ $? -eq 2 ]] && ok "--records-dir alone: public repo -> rc 2" || bad "--records-dir alone: public repo -> rc 2" "rc=$?"
@@ -356,6 +358,15 @@ PY
 line="$(FAKE_GH_MODE=ok FAKE_GH_HIST="$WORK/hist.md" FAKE_GH_CMP="$WORK/cmp.json" PATH="$FAKE:$PATH" python3 "$RM" stale --remote acme/shop)"; rc=$?
 [[ $rc -eq 0 && "$line" == "stale=no reason=none head=0123456789ab commits=2 fixes=0 reverts=0 blocks=0" ]] \
   && ok "stale --remote: counts the first-parent chain only" || bad "stale --remote: counts the first-parent chain only" "rc=$rc $line"
+# block records count against a records-based history, never against a --public one (it reads none)
+cmpjson 1 "feat: a"
+line="$(FAKE_GH_MODE=ok FAKE_GH_HIST="$WORK/hist.md" FAKE_GH_CMP="$WORK/cmp.json" PATH="$FAKE:$PATH" python3 "$RM" stale --remote acme/shop --records-dir "$REC")"; rc=$?
+[[ $rc -eq 10 && "$line" == "stale=yes reason=blocks head=0123456789ab commits=1 fixes=0 reverts=0 blocks=3" ]] \
+  && ok "stale --remote: new block records -> stale" || bad "stale --remote: new block records -> stale" "rc=$rc $line"
+printf '<!-- review-md:v1 head=0123456789ab fixes=0 reverts=0 records=0 blocks=0 public -->\n# x\n' > "$WORK/hist-pub.md"
+line="$(FAKE_GH_MODE=ok FAKE_GH_HIST="$WORK/hist-pub.md" FAKE_GH_CMP="$WORK/cmp.json" PATH="$FAKE:$PATH" python3 "$RM" stale --remote acme/shop --records-dir "$REC")"; rc=$?
+[[ $rc -eq 0 && "$line" == "stale=no reason=none head=0123456789ab commits=1 fixes=0 reverts=0 blocks=0" ]] \
+  && ok "stale --remote: --public history ignores block records" || bad "stale --remote: --public history ignores block records" "rc=$rc $line"
 REVIEW_MD_GH_CANDIDATES="$WORK/no/such/gh" PATH=/usr/bin:/bin python3 "$RM" stale --remote acme/shop >/dev/null 2>"$WORK/nogh.err"
 rc=$?
 [[ $rc -eq 2 ]] && grep -q 'gh not found' "$WORK/nogh.err" && ok "stale --remote: gh missing -> rc 2" \
