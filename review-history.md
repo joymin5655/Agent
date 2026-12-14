@@ -1,4 +1,4 @@
-<!-- review-md:v1 head=ff84b181e551 fixes=53 reverts=0 records=0 blocks=0 -->
+<!-- review-md:v1 head=55eb45d29813 fixes=56 reverts=0 records=0 blocks=0 -->
 # 리뷰 이력 (자동 생성 — 손으로 고치지 않음)
 
 `review-md.py build`가 git 이력(과 비공개 모드의 검토 기록)에서 다시 만든 파일입니다. REVIEW.md 규칙을 쓰기 위한 근거이며 합치기·위험 판단의 입력이 아닙니다 (위험 경로 목록은 따로 만들거나 손으로 관리하지 않습니다).
@@ -9,17 +9,17 @@
 
 | 파일 | 점수 | 사건 | 함께 고친 시험 | 분류 |
 |---|---|---|---|---|
-| `core/hooks/pre-tool-guard.sh` | 34 | 수정 11 · 회귀 6 | `core/tests/pre-tool-guard-test.sh`, `core/tests/risk-area-wiring-test.sh` | 이력만 |
+| `core/hooks/pre-tool-guard.sh` | 36 | 수정 12 · 회귀 6 | `core/tests/pre-tool-guard-test.sh`, `core/tests/risk-area-wiring-test.sh` | 이력만 |
 | `setup.sh` | 20 | 수정 7 · 회귀 5 | `core/tests/bootstrap-test.sh`, `core/tests/setup-doctor-test.sh` | 이력만 |
 | `core/hooks/context-mode-guard.sh` | 16 | 수정 6 · 회귀 2 | `core/tests/context-mode-guard-test.sh`, `core/tests/inline-python-safepath-test.sh` | 이력만 |
 | `core/hooks/r4-mutex-check.sh` | 12 | 수정 4 · 회귀 2 | `core/tests/agent-proxy-test.sh`, `core/tests/claude-extended-events-test.sh` | 이력만 |
 | `core/hooks/circuit-breaker.py` | 11 | 수정 4 · 회귀 2 | `core/tests/circuit-breaker-test.sh`, `core/tests/bootstrap-test.sh` | 이력만 |
 | `core/infra/manager-audit.sh` | 10 | 수정 3 · 회귀 3 | `core/tests/manager-audit-test.sh`, `core/tests/supervisor-goal-audit-test.sh` | 이력만 |
 | `core/infra/supervisor-goal.sh` | 10 | 수정 4 · 회귀 1 | `core/tests/completion-gate-test.sh`, `core/tests/supervisor-goal-audit-test.sh` | 이력만 |
+| `adapters/antigravity/antigravity-worker.sh` | 8 | 수정 4 | `core/tests/antigravity-worker-test.sh`, `core/tests/manager-audit-test.sh` | 이력만 |
 | `core/hooks/plan-gate.py` | 8 | 수정 3 · 회귀 1 | `core/tests/plan-gate-test.sh`, `core/tests/codex-models-test.sh` | 이력만 |
 | `core/infra/supervisor-goal-audit.sh` | 8 | 수정 3 · 회귀 1 | `core/tests/supervisor-goal-audit-test.sh`, `core/tests/completion-gate-test.sh` | 이력만 |
 | `adapters/claude-code/settings.json.template` | 7 | 수정 3 · 회귀 1 | `core/tests/brain-capture-test.sh`, `core/tests/claude-extended-events-test.sh` | 이력만 |
-| `adapters/antigravity/antigravity-worker.sh` | 6 | 수정 3 | `core/tests/antigravity-worker-test.sh`, `core/tests/manager-audit-test.sh` | 이력만 |
 | `core/git-hooks/pre-push` | 6 | 수정 2 · 회귀 1 | `core/tests/risk-area-config-test.sh` | 이력만 |
 | `core/hooks/brain-capture.py` | 6 | 수정 2 · 회귀 1 | `core/tests/brain-capture-test.sh`, `core/tests/context-mode-guard-test.sh` | 이력만 |
 | `core/hooks/hook_config.py` | 6 | 수정 2 · 회귀 1 | `core/tests/risk-area-config-test.sh`, `core/tests/risk-area-wiring-test.sh` | 이력만 |
@@ -31,7 +31,7 @@
 
 ## 근거
 
-- 기간: 2026-04-30 ~ 2026-12-04 (첫 부모 이력 261개, 봇 제외)
-- 사건: 수정 53 (긴급 포함) · 되돌림 0 · 검토 기록 0
+- 기간: 2026-04-30 ~ 2026-12-14 (첫 부모 이력 271개, 봇 제외)
+- 사건: 수정 56 (긴급 포함) · 되돌림 0 · 검토 기록 0
 - 출처: git 첫 부모 이력
 - 생성기: review-md.py v1
