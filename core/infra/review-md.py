@@ -21,7 +21,7 @@ REVIEW.md.
          capped at 20,000 bytes. rc 4 (no output) when REVIEW.md is absent at REF.
   lint   FILE
          Check a REVIEW.md. rc 0 ok / 1 problems.
-  (first line of review-history.md: <!-- review-md:v1 head=<sha12> fixes=N reverts=N records=N blocks=N -->)
+  (first line of review-history.md: <!-- review-md:v1 head=<sha12> fixes=N reverts=N records=N blocks=N [public] -->)
   stale  (--repo D | --remote OWNER/REPO) [--records-dir DIR] [--fix-re RE]
          One line: stale=yes|no reason=<..> head=<sha12> commits=N fixes=N reverts=N
          blocks=N. rc 0 fresh / 10 stale / 4 no review-history.md or marker / 2 error.
@@ -58,7 +58,7 @@ REVERTS_BODY_RE = re.compile(r"This reverts commit ([0-9a-f]{7,40})")
 MERGE_PR_RE = re.compile(r"^Merge pull request #(\d+) from ")
 PR_RE = re.compile(r"\(#(\d+)\)\s*$")
 MARKER_RE = re.compile(
-    r"<!-- review-md:v1 head=([0-9a-f]{12}) fixes=(\d+) reverts=(\d+) records=(\d+)(?: blocks=(\d+))? -->")
+    r"<!-- review-md:v1 head=([0-9a-f]{12}) fixes=(\d+) reverts=(\d+) records=(\d+)(?: blocks=(\d+))?( public)? -->")
 # personal data is masked, never the whole line: /Users/<name> -> ~, an address -> <email>.
 # A path segment glued to a word (app/Users/_x.php) and file names (icon@2x.png) stay.
 PATH_SCRUB_RE = re.compile(r"(?<![\w.])/(?:Users|home|Volumes)/[^/\s`]+")
@@ -413,7 +413,8 @@ def render(head: str, commits: list[Commit], ranked: list[tuple[list[str], Stat]
            sources: list[str], public: bool) -> str:
     L: list[str] = []
     L.append(f"<!-- review-md:v1 head={head[:12]} fixes={counts['fixes']} "
-             f"reverts={counts['reverts']} records={counts['records']} blocks={counts['blocks']} -->")
+             f"reverts={counts['reverts']} records={counts['records']} blocks={counts['blocks']}"
+             f"{' public' if public else ''} -->")
     L.append("# 리뷰 이력 (자동 생성 — 손으로 고치지 않음)")
     L.append("")
     L.append("`review-md.py build`가 git 이력(과 비공개 모드의 검토 기록)에서 다시 만든 파일입니다. "
@@ -792,7 +793,8 @@ def cmd_stale(args: argparse.Namespace) -> int:
             if not more:
                 break
             cm.extend(more)
-        blocks = max(0, count_blocks(args.records_dir, slug.lower()) - marker_blocks)
+        # a --public history reads no review records, so block records cannot make it stale
+        blocks = 0 if m.group(6) else max(0, count_blocks(args.records_dir, slug.lower()) - marker_blocks)
         if len(cm) < total:  # not fully read (total > 300 or a short list): plainly stale, count nothing
             line, rc = stale_line(head, total, 0, 0, blocks, force_commits=True)
             print(line)
@@ -842,7 +844,7 @@ def cmd_stale(args: argparse.Namespace) -> int:
             subj.append((eff_subject(sj, bd), au))
     fixes, reverts = tally(subj, fix_re)
     slug = origin_slug(repo)
-    blocks = max(0, count_blocks(args.records_dir, slug) - marker_blocks) if slug else 0
+    blocks = max(0, count_blocks(args.records_dir, slug) - marker_blocks) if slug and not m.group(6) else 0
     line, rc = stale_line(head, total, fixes, reverts, blocks)
     print(line)
     return rc
