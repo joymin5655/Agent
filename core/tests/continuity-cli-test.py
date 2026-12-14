@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Configured CLI integration without touching user registries or knowledge."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+CLI = Path(__file__).resolve().parents[1] / "infra/continuity.py"
+
+
+class CLITests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.config = self.root / "config.json"
+        self.settings = {"state_dir": str(self.root / "state"),
+                         "handoff_dir": str(self.root / "handoff"),
+                         "brain_dir": str(self.root / "brain"), "guard_checkouts": True}
+        self.save()
+
+    def save(self):
+        self.config.write_text(json.dumps(self.settings))
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def run_cli(self, *args, payload=None, expected=0):
+        result = subprocess.run([sys.executable, str(CLI), "--config", str(self.config), *args],
+                                input=json.dumps(payload) if payload else None,
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, expected, result.stderr)
+        return json.loads(result.stdout if expected == 0 else result.stderr)
+
+    def test_register_claim_close_dont_require_task_provider(self):
+        del self.settings["handoff_dir"]
+        self.save()
+        instance = self.run_cli("register", "--runtime", "codex", "--session", "full-native",
+                                "--cwd", str(self.root))
+        self.run_cli("claim", "--instance", instance["instance_id"])
+        self.run_cli("close", "--instance", instance["instance_id"])
+
+    def test_full_workflow_and_queries_leave_bytes_and_mtime_unchanged(self):
+        brain = self.root / "brain"
+        brain.mkdir()
+        (brain / "index.md").write_text("# Fixture knowledge index\n")
+        instance = self.run_cli("register", "--runtime", "claude", "--session", "native-one",
+                                "--cwd", str(self.root))
+        iid = instance["instance_id"]
+        self.run_cli("claim", "--instance", iid)
+        task = self.run_cli("checkpoint", "--instance", iid, "--title", "fixture task",
+                            "--summary", "verified fixture", "--next", "finish fixture")
+        self.assertEqual(len(self.run_cli("tasks")), 1)
+        self.run_cli("resolve", "--instance", iid, "--task", task["task_id"],
+                     "--evidence", "fixture assertion passed")
+        before = {str(p): (p.read_bytes(), p.stat().st_mtime_ns)
+                  for p in self.root.rglob("*") if p.is_file()}
+        for command in (("status",), ("tasks",), ("search", "fixture")):
+            self.run_cli(*command)
+        after = {str(p): (p.read_bytes(), p.stat().st_mtime_ns)
+                 for p in self.root.rglob("*") if p.is_file()}
+        self.assertEqual(before, after)
+
+    def test_orphan_resolve_needs_the_flag_and_a_dead_owner_process(self):
+        (self.root / "other").mkdir()
+        owner = self.run_cli("register", "--runtime", "claude", "--session", "native-owner",
+                             "--cwd", str(self.root), "--pid", str(os.getpid()))["instance_id"]
+        other = self.run_cli("register", "--runtime", "codex", "--session", "native-other",
+                             "--cwd", str(self.root / "other"))["instance_id"]
+        task = self.run_cli("checkpoint", "--instance", owner, "--title", "abandoned fixture")
+        # This test process exists, but with its recorded start falsified to the epoch it is
+        # deterministically "pid_reused".
+        state_file = self.root / "state" / "state.json"
+        state = json.loads(state_file.read_text())
+        state["instances"][owner]["proc_start"] = "Thu Jan  1 00:00:00 1970"
+        state_file.write_text(json.dumps(state))
+        # The common real case: the session-end hook has already closed the owner.
+        self.run_cli("close", "--instance", owner)
+        resolve = ("resolve", "--instance", other, "--task", task["task_id"],
+                   "--evidence", "fixture verified elsewhere")
+        self.assertIn("pass --orphan", self.run_cli(*resolve, expected=1)["error"])
+        done = self.run_cli(*resolve, "--orphan")
+        self.assertEqual(done["status"], "completed")
+        self.assertEqual(done["orphan_resolution"]["by_instance_id"], other)
+        self.assertEqual(done["orphan_resolution"]["owner_reason"], "pid_reused")
+        self.assertEqual(self.run_cli("tasks"), [])
+
+    def test_closing_a_pidless_owner_does_not_make_its_work_orphaned(self):
+        (self.root / "other").mkdir()
+        owner = self.run_cli("register", "--runtime", "claude", "--session", "native-owner",
+                             "--cwd", str(self.root))["instance_id"]
+        other = self.run_cli("register", "--runtime", "codex", "--session", "native-other",
+                             "--cwd", str(self.root / "other"))["instance_id"]
+        task = self.run_cli("checkpoint", "--instance", owner, "--title", "closed by a third party")
+        self.run_cli("close", "--instance", owner)
+        result = self.run_cli("resolve", "--instance", other, "--task", task["task_id"],
+                              "--evidence", "fixture verified elsewhere", "--orphan", expected=1)
+        self.assertIn("live or unverifiable", result["error"])
+
+    def test_corrupt_provider_is_reported_as_unverified(self):
+        registry = self.root / "registry.json"
+        registry.write_text("[]")
+        self.settings["session_globs"] = [str(registry)]
+        self.save()
+        result = self.run_cli("status")
+        self.assertTrue(result["provider_errors"])
+
+    def test_legacy_change_feed_is_bounded_and_advisory_only(self):
+        feed = self.root / "feed.jsonl"
+        feed.write_text("\n".join(json.dumps({"path": str(self.root / f"file{i}.py"), "ts": str(i)})
+                                  for i in range(12)) + "\n")
+        self.settings["coord_feed"] = str(feed)
+        self.save()
+        before = feed.read_bytes(), feed.stat().st_mtime_ns
+        data = self.run_cli("status")
+        self.assertEqual(len(data["advisory_feed"]), 5)
+        self.assertFalse(data["advisory_feed"][0]["authoritative"])
+        self.assertEqual((feed.read_bytes(), feed.stat().st_mtime_ns), before)
+
+    def test_unreadable_ownership_fails_closed_as_native_json(self):
+        state = self.root / "state/state.json"
+        state.parent.mkdir()
+        state.write_text("invalid")
+        result = self.run_cli("hook", "--runtime", "codex", payload={
+            "hook_event_name": "PreToolUse", "session_id": "native-one",
+            "cwd": str(self.root), "tool_name": "Edit",
+            "tool_input": {"file_path": str(self.root / "file.py")}})
+        self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_pretool_bad_or_missing_config_fails_closed(self):
+        payload = {"hook_event_name": "PreToolUse", "session_id": "native-one",
+                   "cwd": str(self.root), "tool_name": "Edit",
+                   "tool_input": {"file_path": str(self.root / "file.py")}}
+        for contents in ("invalid", "[]", '{"state_dir":null}'):
+            self.config.write_text(contents)
+            out = self.run_cli("hook", "--runtime", "codex", payload=payload)
+            self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.config.unlink()
+        out = self.run_cli("hook", "--runtime", "codex", payload=payload)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertFalse((self.root / "state").exists())
+
+    def test_capture_instance_identity_must_match(self):
+        owner = self.run_cli("register", "--runtime", "claude", "--session", "native-owner",
+                            "--cwd", str(self.root))
+        result = self.run_cli("capture", "--runtime", "codex", "--session", "another-native",
+                              "--instance", owner["instance_id"], "--transcript", str(self.root / "missing"), expected=1)
+        self.assertIn("identity", result["error"])
+        self.assertFalse((self.root / "brain").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -208,6 +208,9 @@ def _run_hook(hook_path: str, event: dict, timeout: float | None = None) -> tupl
         proc = subprocess.run(
             [hook_path], input=json.dumps(event), capture_output=True, text=True, check=False,
             timeout=timeout, cwd=cwd if cwd and os.path.isdir(cwd) else None,
+            env={**os.environ, "AGENT": "codex",
+                 "AGENT_SESSION_ID": str(event.get("session_id") or os.environ.get("AGENT_SESSION_ID", "")),
+                 "AGENT_FRAMEWORK_ROOT": os.path.dirname(os.path.dirname(os.path.dirname(__file__)))},
         )
     except subprocess.TimeoutExpired:
         return 124, "", f"hook timed out after {timeout}s"
