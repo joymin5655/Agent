@@ -13,6 +13,7 @@
 - **R-06** · core/hooks/plan-gate.py · 승인·보류 표시 파일은 일반 파일만 열고, 쓰기 실패나 일부만 써진 상태가 게이트를 여는 쪽으로 바뀌지 않는다 · 확인 방법: `bash core/tests/plan-gate-test.sh` · 근거: e3aa23d (읽기 검증, 짧은 쓰기 반복, 정리 경합 처리)
 - **R-07** · core/infra/supervisor-goal.sh, core/infra/completion-gate.sh, core/infra/supervisor-goal-audit.sh · 확인한 검사가 0개이면 통과가 아니라 미검증으로 처리하고, 진행 중이 아닌 목표나 감사 실패 상태에서는 다음 단계로 넘어가지 않는다 · 확인 방법: `bash core/tests/supervisor-goal-addwave-test.sh` 와 `bash core/tests/completion-gate-test.sh` 와 `bash core/tests/supervisor-goal-audit-test.sh` · 근거: 54eb6d5 (세 파일에 미검증 종료 코드 4와 진행 거부 추가)
 - **R-08** · setup.sh · `--dry-run`을 처리하지 않는 모드가 시험 실행 요청을 무시한 채 실제 설치를 하지 않는다 · 확인 방법: `bash setup.sh --claude --dry-run` 이 종료 코드 2로 끝나는지 확인하고 `bash core/tests/instruction-setup-test.sh` 실행 · 근거: 6b1df61 (setup.sh에 모드 조합 거부 추가)
+- **R-09** · core/hooks/pre-tool-guard.sh · `rm -rf` 넓은 삭제 차단의 예외는 임시 폴더(/tmp, /var/folders) 아래 글자 그대로의 경로 하나와 한 줄짜리 명령으로만 두고, 글롭·`..`·바로가기(링크)·다른 명령이 섞인 줄은 막는 쪽을 유지한다 · 확인 방법: `bash core/tests/pre-tool-guard-test.sh` · 근거: 76c1381 (#264, 임시 경로 예외를 문자 그대로·부모 폴더 실재로 좁힘)
 
 ## 검사
 
