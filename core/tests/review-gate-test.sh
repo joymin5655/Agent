@@ -29,7 +29,7 @@ unset AGENT_REVIEW_OVERRIDE
 # review-evidence-test.sh.
 export AGENT_AUTHOR_VENDOR=anthropic
 mkdir -p "$REPO/billing" "$REPO/src" "$AGENT_WORKERS_DIR"
-git -C "$REPO" init -q
+git -C "$REPO" init -q -b main || exit 1
 git -C "$REPO" config user.email "test@example.com"
 git -C "$REPO" config user.name "test"
 echo base > "$REPO/README.md"
@@ -131,6 +131,9 @@ KLOG="$WORK/klogs"; rm -rf "$KLOG"
     && ok "k2-key-error-override-passes-and-logs-null-key" || bad "k2" "rc=$rc"
 
 echo "=== summary ==="
+# summary adds the current checkout's author evidence to AGENT_AUTHOR_VENDOR.
+# Use the same fixture repository as the staged checks, even on a codex/ branch.
+pushd "$REPO" >/dev/null || exit 1
 mkcap() {  # mkcap <file> <role> <backend> <status>
     printf -- '---\nrole: %s\nbackend: %s\nstatus: %s\ncaptured: t\n---\n\nbody\n' "$2" "$3" "$4" > "$1"
 }
@@ -180,6 +183,7 @@ out="$(AGENT_BACKENDS_FILE="$BK" python3 "$EVID" summary "$WORK/c8.md")"
 printf '%s\n' "$out" | grep -q "codex ✓ (complete)" && ! printf '%s\n' "$out" | grep -q single-vendor \
     && ok "u9-index-row-status-and-symlinked-path-match" || bad "u9" "$out"
 rm -f "$IDX"
+popd >/dev/null || exit 1
 
 echo "=== auth risk class through the commit gate ==="
 reset; mkdir -p "$REPO/src/auth"; echo "tok $RANDOM" > "$REPO/src/auth/session.py"; git -C "$REPO" add -A
