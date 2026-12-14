@@ -483,5 +483,31 @@ python3 "$RM" rules --repo "$CM" --base HEAD > "$WORK/cmr.txt" 2>&1
 grep -q 'R-02' "$WORK/cmr.txt" && ! grep -q 'sample-example-rule' "$WORK/cmr.txt" \
   && ok "rules strips HTML-comment examples" || bad "rules strips HTML-comment examples" "$(cat "$WORK/cmr.txt")"
 
+# lint: a root-level @include must exist next to REVIEW.md (the history file is exempt: build makes it)
+LI="$WORK/lintinc"
+mkdir -p "$LI"
+printf '## 규칙\n- **R-01** · a/ · b · c · abc12345\n- **R-02** · a/ · b · c · abc12345\n- **R-03** · a/ · b · c · abc12345\n@extra-rules.md\n@review-history.md\n' > "$LI/REVIEW.md"
+python3 "$RM" lint "$LI/REVIEW.md" >"$WORK/lint-inc.txt" 2>&1
+[[ $? -eq 1 ]] && grep -q 'extra-rules.md' "$WORK/lint-inc.txt" \
+  && ok "lint fails on a missing @include file (rc 1, names it)" || bad "lint fails on a missing @include file" "$(cat "$WORK/lint-inc.txt")"
+echo "- extra" > "$LI/extra-rules.md"
+python3 "$RM" lint "$LI/REVIEW.md" >"$WORK/lint-inc2.txt" 2>&1
+[[ $? -eq 0 ]] && ok "lint passes when the @include file exists" || bad "lint passes when the @include file exists" "$(cat "$WORK/lint-inc2.txt")"
+
+# stale honours --fix-re like build (custom fix wording must count as fixes)
+S3="$WORK/s3"
+mkdir -p "$S3"
+git -C "$S3" init -q -b main
+git -C "$S3" config commit.gpgsign false
+echo a > "$S3/a.py"; git -C "$S3" add -A; git -C "$S3" commit -q -m "feat: a"
+python3 "$RM" build --repo "$S3" --fix-re '^bugfix' >/dev/null 2>&1
+git -C "$S3" add -A; git -C "$S3" commit -q -m "docs: history"
+for i in 1 2 3; do echo "$i" >> "$S3/a.py"; git -C "$S3" commit -q -am "bugfix: thing $i"; done
+line="$(python3 "$RM" stale --repo "$S3")"; rc=$?
+[[ $rc -eq 0 ]] && ok "stale default regex ignores custom bugfix wording" || bad "stale default regex ignores custom bugfix wording" "rc=$rc $line"
+line="$(python3 "$RM" stale --repo "$S3" --fix-re '^bugfix')"; rc=$?
+[[ $rc -eq 10 && "$line" == stale=yes\ reason=fixes* ]] && ok "stale --fix-re counts custom fix wording (rc 10)" \
+  || bad "stale --fix-re counts custom fix wording" "rc=$rc $line"
+
 echo "review-md-test: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

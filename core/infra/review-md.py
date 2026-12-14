@@ -22,7 +22,7 @@ REVIEW.md.
   lint   FILE
          Check a REVIEW.md. rc 0 ok / 1 problems.
   (first line of review-history.md: <!-- review-md:v1 head=<sha12> fixes=N reverts=N records=N blocks=N -->)
-  stale  (--repo D | --remote OWNER/REPO) [--records-dir DIR]
+  stale  (--repo D | --remote OWNER/REPO) [--records-dir DIR] [--fix-re RE]
          One line: stale=yes|no reason=<..> head=<sha12> commits=N fixes=N reverts=N
          blocks=N. rc 0 fresh / 10 stale / 4 no review-history.md or marker / 2 error.
 """
@@ -684,6 +684,11 @@ def cmd_lint(args: argparse.Namespace) -> int:
     n_inc = sum(1 for ln in stripped if INCLUDE_RE.match(ln))
     if n_inc > MAX_INCLUDES:
         problems.append(f"{n_inc} @ include lines (at most {MAX_INCLUDES})")
+    base_dir = Path(args.file).parent  # the history file is exempt: build creates it
+    for ln in stripped:
+        m = INCLUDE_RE.match(ln)
+        if m and m.group(1) != HISTORY_NAME and not (base_dir / m.group(1)).is_file():
+            problems.append(f"@{m.group(1)} include target is missing next to REVIEW.md")
     links = len(re.findall(r"\[[^\]]*\]\([^)]*\)", raw_text))
     if links > 20:
         warns.append(f"{links} markdown links (the product ignores REVIEW.md above 64)")
@@ -759,7 +764,7 @@ def tally(subjects_authors: list[tuple[str, str]], fix_re: re.Pattern) -> tuple[
 
 
 def cmd_stale(args: argparse.Namespace) -> int:
-    fix_re = re.compile(FIX_RE_DEFAULT, re.I)
+    fix_re = re.compile(args.fix_re or FIX_RE_DEFAULT, re.I)
     if args.remote:
         slug = args.remote
         # a failing repo lookup is an error (rc 2); only the history file may be missing (rc 4)
@@ -869,6 +874,7 @@ def main(argv: list[str]) -> int:
     g.add_argument("--repo")
     g.add_argument("--remote")
     s.add_argument("--records-dir")
+    s.add_argument("--fix-re")
     args = ap.parse_args(argv)
     try:
         return {"build": cmd_build, "rules": cmd_rules, "lint": cmd_lint,
