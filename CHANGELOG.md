@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.3] - 2026-12-16
+
+### Added
+- `review-google` role (gemini, MID, read-only, no fallback): the routine Google external review
+  outside the council. Being MID, the usage policy's MID account order applies to it, so a
+  dispatcher's ordinary review requests no longer spend the TOP model's weekly share.
+  `third-opinion-review` stays TOP as the council's Google voting lane.
+
 ## [0.16.2] - 2026-12-13
 
 ### Fixed

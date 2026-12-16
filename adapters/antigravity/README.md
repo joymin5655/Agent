@@ -5,9 +5,9 @@ gemini CLI's individual OAuth was retired upstream (2026-06-18). Decided
 2026-08-19: migrate to Antigravity (`agy`), Google's official successor, instead
 of chasing an AI Studio API key.
 
-Roles served through the worker: `third-opinion-review` and `advisor-writing-google` (review
-mode: every tool denied) and `research-google` (`--web`: web search only, URL reads off,
-see "Worker threat model").
+Roles served through the worker: `third-opinion-review`, `review-google` and
+`advisor-writing-google` (review mode: every tool denied) and `research-google` (`--web`: web
+search only, URL reads off, see "Worker threat model").
 
 Two independent pieces live here:
 

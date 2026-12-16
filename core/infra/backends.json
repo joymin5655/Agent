@@ -48,6 +48,13 @@
       "readonly": true,
       "comment": "council's google voting lane. Lens: architecture & consistency (design/simplification, contract coherence, doc-code drift) — prompt framing in skills/council-review/SKILL.md step 1. fallback deliberately null: falling back to an openai-vendor lane would duplicate the codex lane's vendor and fake the independence signal — an absent lane is reported absent instead."
     },
+    "review-google": {
+      "backend": "gemini",
+      "tier": "MID",
+      "fallback": null,
+      "readonly": true,
+      "comment": "routine google external review outside the council (a dispatcher's ordinary review requests). MID so the usage policy's MID account order applies and the TOP model stays for the council: third-opinion-review is still the council's google voting lane. fallback null for the same reason as third-opinion-review."
+    },
     "advisor-writing-openai": {
       "backend": "codex",
       "tier": "TOP",

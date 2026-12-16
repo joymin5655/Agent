@@ -1768,6 +1768,32 @@ else
     bad "tier without accounts" "rc=$rc policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)]"
 fi
 
+# 14b3. the shipped google review lanes: review-google (routine external review) is MID so the
+# policy's MID account order applies; third-opinion-review (the council's voting lane) stays TOP
+SHIP_GEM_BIN="$WORK/bin-ship-gem"
+mkdir -p "$SHIP_GEM_BIN"
+cat > "$SHIP_GEM_BIN/antigravity-worker" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$MARKERS/shipgem.calls"
+printf '%s\n' "\${AGENT_WORKER_ACCOUNT-<unset>}" >> "$MARKERS/shipgem.acct"
+cat >/dev/null
+echo "SHIPGEM-REPLY"
+EOF
+printf '#!/usr/bin/env bash\nexit 0\n' > "$SHIP_GEM_BIN/antigravity-preflight"
+chmod +x "$SHIP_GEM_BIN/antigravity-worker" "$SHIP_GEM_BIN/antigravity-preflight"
+for r in review-google:MID:mid third-opinion-review:TOP:top; do
+    IFS=: read -r role tier flag <<< "$r"
+    acc_reset; acc_answer google '{"account":"second"}'
+    XAI_PATH="$SHIP_GEM_BIN" cwx - "$role" AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+    if [[ $rc -eq 0 ]] \
+       && grep -q "^check --lane google --role $role --hold [0-9]* --accounts --tier $tier\$" "$MARKERS/policy.calls" \
+       && [[ "$(lastcall shipgem)" == "--tier $flag" && "$(acct_of shipgem)" == "second," ]]; then
+        ok "shipped $role — policy asked with --accounts --tier $tier, worker runs --tier $flag on the picked account"
+    else
+        bad "shipped $role tier" "rc=$rc policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)] worker=[$(lastcall shipgem)] acct=[$(acct_of shipgem)]"
+    fi
+done
+
 # 14c. a policy answer that is not an account name fails closed (exit 3), the worker never runs
 for ans in '{"account":"Bad-Name"}' '{"account":5}' '{"account":false}' '{"account":""}' \
            '{"account":"second\n"}' '{"account":"toolongname1234567"}' '{"account":["second"]}' \
