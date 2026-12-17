@@ -7,6 +7,7 @@ import multiprocessing
 import sys
 import tempfile
 import unittest
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -188,22 +189,136 @@ class TasksTest(unittest.TestCase):
             self.tasks.resolve(self.receiver, row["task_id"], ["verified"], orphan=True)
         self.assertEqual(self.tasks._read_task(row["task_id"])["status"], "in_progress")
 
-    def test_same_process_successor_waits_until_the_process_exits(self) -> None:
+    def _process_alive(self, owner_evidence: dict | None = None) -> ExitStack:
+        stack = ExitStack()
+        stack.enter_context(patch("continuity_store.process_evidence", return_value=self.ALIVE))
+        stack.enter_context(patch("continuity_tasks.process_evidence",
+                                  return_value=owner_evidence or self.ALIVE))
+        return stack
+
+    def _clear_pair(self, *, close_owner: bool = True, successor_patch: dict | None = None,
+                    **owner_patch: object) -> tuple[str, str, dict]:
+        """An owner with an open task, then the instance Claude's /clear starts in its process."""
         start = "Mon Jan  1 00:00:00 2001"
         owner = self.store.register("claude", "native-old", self.root / "c1", project_root=self.project,
                                     pid=12345, proc_start=start)["instance_id"]
         with patch("continuity_store.process_evidence", return_value=self.ALIVE):
             row = self.tasks.checkpoint(owner, title="work before /clear")
-        self.store.close(owner)
-        # After /clear, or in a Codex host, the same process runs another conversation.
+        if close_owner:
+            self.store.close(owner)
         successor = self.store.register("claude", "native-new", self.root / "c1",
                                         project_root=self.project, pid=12345,
                                         proc_start=start)["instance_id"]
-        with patch("continuity_tasks.process_evidence", return_value=self.ALIVE), \
-                patch("continuity_store.process_evidence", return_value=self.ALIVE), \
-                self.assertRaisesRegex(TaskError, "retry after its process exits"):
-            self.tasks.resolve(successor, row["task_id"], ["verified"], orphan=True)
-        self.assertEqual(self.tasks._read_task(row["task_id"])["status"], "in_progress")
+        with self.store.transaction() as data:
+            data["instances"][owner]["created_at"] = "2026-11-27T00:00:00+00:00"
+            data["instances"][owner].update(owner_patch)
+            data["instances"][successor]["created_at"] = "2026-11-27T00:05:00+00:00"
+            data["instances"][successor].update(successor_patch or {})
+        return owner, successor, row
+
+    def test_same_process_successor_takes_over_on_checkpoint(self) -> None:
+        for close_owner in (True, False):
+            with self.subTest(close_owner=close_owner):
+                self.tearDown()
+                self.setUp()
+                owner, successor, row = self._clear_pair(close_owner=close_owner)
+                with self._process_alive():
+                    moved = self.tasks.checkpoint(successor, task_id=row["task_id"],
+                                                  summary="continued after /clear")
+                    self.assertEqual(moved["owner_instance_id"], successor)
+                    self.assertEqual(moved["owner_native_id"], "native-new")
+                    self.assertEqual(moved["summary"], "continued after /clear")
+                    self.assertEqual(moved["handoffs"][-1]["from"], owner)
+                    self.assertEqual(moved["handoffs"][-1]["to"], successor)
+                    self.assertEqual(moved["handoffs"][-1]["via"], "same_process_predecessor")
+                    self.assertEqual(self.tasks._read_task(row["task_id"])["owner_instance_id"],
+                                     successor)
+                    if not close_owner:
+                        # The newer session is never the older one's predecessor.
+                        with self.assertRaisesRegex(TaskError, "only the current task owner"):
+                            self.tasks.checkpoint(owner, task_id=row["task_id"], summary="late")
+
+    def test_same_process_successor_takes_over_on_offer(self) -> None:
+        _, successor, row = self._clear_pair()
+        with self._process_alive():
+            offered = self.tasks.offer(successor, row["task_id"], "codex", "native-recipient")
+        self.assertEqual(offered["owner_instance_id"], successor)
+        self.assertEqual(offered["pending_transfer"]["offered_by"], successor)
+        self.assertEqual(self.tasks._read_task(row["task_id"])["owner_instance_id"], successor)
+
+    def test_same_process_successor_takes_over_on_resolve(self) -> None:
+        owner, successor, row = self._clear_pair()
+        with self._process_alive():
+            done = self.tasks.resolve(successor, row["task_id"], ["verified"])
+        self.assertEqual(done["status"], "completed")
+        self.assertEqual(done["owner_instance_id"], successor)
+        self.assertEqual(done["handoffs"][-1]["from"], owner)
+        self.assertNotIn("orphan_resolution", done)
+
+    def test_same_process_successor_waits_for_a_running_predecessor(self) -> None:
+        for state in ("running", "blocked"):
+            with self.subTest(turn_state=state):
+                self.tearDown()
+                self.setUp()
+                # A turn still in progress may be a concurrent teammate in that process.
+                owner, successor, row = self._clear_pair(close_owner=False, turn_state=state)
+                with self._process_alive():
+                    with self.assertRaisesRegex(TaskError, "only the current task owner"):
+                        self.tasks.checkpoint(successor, task_id=row["task_id"], summary="x")
+                    with self.assertRaisesRegex(TaskError, "only the current task owner"):
+                        self.tasks.offer(successor, row["task_id"], "codex", "native-recipient")
+                    with self.assertRaisesRegex(TaskError, "retry after its process exits"):
+                        self.tasks.resolve(successor, row["task_id"], ["verified"], orphan=True)
+                task = self.tasks._read_task(row["task_id"])
+                self.assertEqual(task["owner_instance_id"], owner)
+                self.assertEqual(task["status"], "in_progress")
+
+    def test_successor_takeover_needs_the_full_same_process_proof(self) -> None:
+        unknown = {"liveness": "unknown", "proc_start": None, "reason": "ps_timeout"}
+        cases = {
+            "codex owner": ({"runtime": "codex"}, {}, None),
+            "codex successor": ({}, {"runtime": "codex"}, None),
+            "same-second created_at": ({"created_at": "2026-11-27T00:05:00+00:00"}, {}, None),
+            "another process": ({"pid": 12346}, {}, None),
+            "owner without pid": ({"pid": None}, {}, None),
+            "different start": ({"proc_start": "Tue Jan 2 00:00:00 2001"}, {}, None),
+            "owner without start": ({"proc_start": None}, {}, None),
+            "same native session": ({"native_id": "native-new"}, {}, None),
+            "another project": ({}, {"project_root": str(self.root / "elsewhere")}, None),
+            "unconfirmed liveness": ({}, {}, unknown),
+        }
+        for name, (owner_patch, successor_patch, owner_evidence) in cases.items():
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                owner, successor, row = self._clear_pair(successor_patch=successor_patch,
+                                                         **owner_patch)
+                with self._process_alive(owner_evidence), \
+                        self.assertRaisesRegex(TaskError, "only the current task owner"):
+                    self.tasks.checkpoint(successor, task_id=row["task_id"], summary="x")
+                self.assertEqual(self.tasks._read_task(row["task_id"])["owner_instance_id"], owner)
+
+    def test_successor_cannot_take_over_from_an_unregistered_owner(self) -> None:
+        owner, successor, row = self._clear_pair()
+        with self.store.transaction() as data:
+            del data["instances"][owner]
+        with self._process_alive(), \
+                self.assertRaisesRegex(TaskError, "only the current task owner"):
+            self.tasks.checkpoint(successor, task_id=row["task_id"], summary="x")
+        self.assertEqual(self.tasks._read_task(row["task_id"])["owner_instance_id"], owner)
+
+    def test_successor_takeover_of_completed_task_writes_nothing(self) -> None:
+        owner, successor, row = self._clear_pair(close_owner=False)
+        with self._process_alive():
+            self.tasks.resolve(owner, row["task_id"], ["done before /clear"])
+            before = self.tasks._task_path(row["task_id"]).read_bytes()
+            with self.assertRaisesRegex(TaskError, "cannot be reopened"):
+                self.tasks.checkpoint(successor, task_id=row["task_id"], summary="x")
+            with self.assertRaisesRegex(TaskError, "cannot be handed off"):
+                self.tasks.offer(successor, row["task_id"], "codex", "native-recipient")
+            with self.assertRaisesRegex(TaskError, "already been completed"):
+                self.tasks.resolve(successor, row["task_id"], ["again"])
+        self.assertEqual(self.tasks._task_path(row["task_id"]).read_bytes(), before)
 
     def test_closed_owner_without_pid_is_unverifiable(self) -> None:
         row = self.tasks.checkpoint(self.sender, title="pid-less closed owner")

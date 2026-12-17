@@ -23,8 +23,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from continuity_store import (ContinuityError, _aware_time, now_iso, process_evidence,
-                              process_evidence_many)
+from continuity_store import (ContinuityError, _aware_time, _same_process_predecessor, now_iso,
+                              process_evidence, process_evidence_many)
 
 TASK_STATES = {"pending", "in_progress", "blocked", "reviewing", "completed"}
 LEGACY_STALE_MS = 30 * 86400000
@@ -52,6 +52,31 @@ def _may_still_work(instance: dict[str, Any]) -> bool:
         return True
     idle = _idle_days(instance.get("last_seen_at"))
     return idle is None or idle < ORPHAN_INACTIVE_DAYS
+
+
+def _adopt_from_predecessor(state: dict[str, Any], task: dict[str, Any],
+                            instance: dict[str, Any]) -> bool:
+    """Move `task` to `instance` when its owner is an earlier idle session of the same process.
+
+    Claude Code's automatic /clear continues in the same OS process under a new session ID,
+    so the earlier instance stops acting while its process keeps running. The test is the
+    one the checkout claim uses (continuity_store._same_process_predecessor), plus the same
+    project, as `accept` requires: anything it does not prove leaves the task where it is.
+    The caller writes the task.
+    """
+    owner = state["instances"].get(task.get("owner_instance_id"))
+    if not isinstance(owner, dict) or task.get("project_root") != instance.get("project_root"):
+        return False
+    liveness = process_evidence(owner.get("pid"), owner.get("proc_start"))["liveness"]
+    if not _same_process_predecessor(owner, instance, liveness):
+        return False
+    previous = task["owner_instance_id"]
+    task.update(owner_instance_id=instance["instance_id"], owner_runtime=instance["runtime"],
+                owner_native_id=instance["native_id"])
+    task.setdefault("handoffs", []).append({"from": previous, "to": instance["instance_id"],
+                                             "accepted_at": now_iso(),
+                                             "via": "same_process_predecessor"})
+    return True
 
 
 def _required(value: Any, label: str, limit: int = 10000) -> str:
@@ -471,7 +496,8 @@ class Tasks:
                     reused = True
             if task_id:
                 task = self._read_task(task_id)
-                if task["owner_instance_id"] != instance_id:
+                if (task["owner_instance_id"] != instance_id
+                        and not _adopt_from_predecessor(state, task, instance)):
                     raise TaskError("only the current task owner can checkpoint")
                 if task["status"] == "completed":
                     raise TaskError("completed tasks cannot be reopened implicitly")
@@ -500,9 +526,10 @@ class Tasks:
         recipient = {"runtime": _required(to_runtime, "recipient runtime", 40),
                      "native_id": _required(to_native_id, "recipient native id", 500)}
         with self.store.transaction() as state:
-            self.store.require_instance(state, instance_id)
+            instance = self.store.require_instance(state, instance_id)
             task = self._read_task(task_id)
-            if task["owner_instance_id"] != instance_id:
+            if (task["owner_instance_id"] != instance_id
+                    and not _adopt_from_predecessor(state, task, instance)):
                 raise TaskError("only the current task owner can offer a handoff")
             if task["status"] == "completed":
                 raise TaskError("completed tasks cannot be handed off")
@@ -593,7 +620,11 @@ class Tasks:
         self, instance_id: str, task_id: str, evidence: list[str] | str,
         project: str | None = None, card: str | None = None, orphan: bool = False,
     ) -> dict[str, Any]:
-        """Owners complete their work; --orphan lets anyone complete work whose owner process has ended."""
+        """Owners complete their work; --orphan lets anyone complete work whose owner process has ended.
+
+        A session that replaced the owner in the same process (Claude /clear) takes the task
+        over first and completes it as the owner.
+        """
         references = _evidence(evidence)
         if task_id.startswith(("h:", "legacy:")):
             matches = [r for r in self.list(project=project)
@@ -624,7 +655,8 @@ class Tasks:
             resolver = self.store.require_instance(state, instance_id)
             task = self._read_task(task_id)
             orphaned = None
-            if task["owner_instance_id"] != instance_id:
+            if (task["owner_instance_id"] != instance_id
+                    and not _adopt_from_predecessor(state, task, resolver)):
                 if not orphan:
                     raise TaskError("only the current task owner can resolve; "
                                     "if the owner's process has ended, pass --orphan")

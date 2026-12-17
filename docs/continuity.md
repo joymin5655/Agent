@@ -48,7 +48,8 @@ Invoke the configured launcher or `python3 core/infra/continuity.py --config FIL
   owner process has ended (PID gone or reused). A closed instance is not enough:
   `close` has no caller check, and the same process may still run another
   conversation (Claude after /clear, a Codex host). While a Claude owner's process
-  runs the work item is refused; retry after that process exits. When the process
+  runs the work item is refused; retry after that process exits (the session that
+  replaced the owner after /clear takes the task over instead, see below). When the process
   cannot speak for the conversation — an owner registered without a verifiable PID,
   or a Codex host process that outlives its conversations — the owner counts as
   ended only after 14 days without activity: the task's `updated_at` and the
@@ -79,6 +80,19 @@ Codex (one app server runs several conversations in a process), an overlapping
 parent or child checkout, an owner whose liveness is unknown, or an owner whose
 turn is `running` or `blocked` (it may be a concurrent teammate in that process)
 — stays refused.
+
+The same test, plus an equal `project_root` (as `handoff accept` requires), lets the
+new instance continue the old instance's work items: `checkpoint --task`, `handoff
+offer` and `resolve` on a task owned by such a predecessor first move the task to the
+caller (owner fields updated, a `handoffs` entry with `"via": "same_process_predecessor"`;
+`checkout` and any pending transfer are kept), then proceed as the owner. Only that one
+task moves, and the move is permanent: the older instance cannot take it back. When the
+test fails, the owner-only errors and the `--orphan` rules above apply unchanged. A
+checkpoint without `--task` still matches only the caller's own open tasks. An idle
+turn is not proof that a conversation ended; it is accepted because a normal `/clear`
+can leave the old instance active (SessionEnd closes only a single matching instance).
+So an idle, separately registered session in the same process — if a runtime ever
+registers one — loses a task when a newer one names that task's ID.
 
 ## Native lifecycle and coverage
 
