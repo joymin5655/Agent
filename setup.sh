@@ -146,7 +146,33 @@ PY_SYNC
         fi
     fi
     mkdir -p "$(dirname "$dst")"
-    cat "$rendered" > "$dst"
+    if [[ "${codex_plain_targets:-0}" == "1" ]]; then
+        python3 -B - "$FRAMEWORK_ROOT" "$rendered" "$dst" <<'PY_CODEX_FILE'
+import os
+import stat
+import sys
+import tempfile
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]) / "core/infra"))
+from install_ownership import validate_targets
+source, target = map(Path, sys.argv[2:])
+validate_targets([target])
+mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o600
+fd, temporary = tempfile.mkstemp(prefix=".codex-config-", dir=target.parent)
+try:
+    with os.fdopen(fd, "wb") as stream:
+        os.fchmod(stream.fileno(), mode)
+        stream.write(source.read_bytes())
+        stream.flush()
+        os.fsync(stream.fileno())
+    validate_targets([target])
+    os.replace(temporary, target)
+finally:
+    Path(temporary).unlink(missing_ok=True)
+PY_CODEX_FILE
+    else
+        cat "$rendered" > "$dst"
+    fi
     rm -f "$rendered"
     echo "  installed: $dst"
 }
@@ -161,6 +187,40 @@ ensure_home_bin() {
         *":$HOME/bin:"*) ;;
         *) echo "  NOTE: ~/bin is not on your PATH — add:  export PATH=\"\$HOME/bin:\$PATH\"  to your shell profile (workers/preflights resolve from PATH)" ;;
     esac
+}
+
+# Hold the coordinator across the shell invocation, including its nested Python
+# hook merger. A receipt conflict is checked before the lock creates any files.
+codex_install_guard() {
+    local codex_home="$1"
+    shift
+    local owner_guard="$FRAMEWORK_ROOT/core/infra/install_ownership.py"
+    local other_homes=(--also-home "${CODEX_HOME:-$HOME/.codex}")
+    local native_config="${CODEX_CONFIG:-${CODEX_HOME:-$HOME/.codex}/config.toml}"
+    local native_dir; native_dir="$(dirname "$native_config")"
+    local native_files=(--target "${CODEX_GLOBAL_AGENTS:-${CODEX_HOME:-$HOME/.codex}/AGENTS.md}")
+    if [[ $DO_CODEX -eq 1 ]]; then
+        native_files+=(--config-target "$native_config" --target "$native_config"
+                       --target "$native_dir/hooks.json" --target "$native_dir/hooks.json.bak"
+                       --target "$native_dir/quick.config.toml" --target "$native_dir/deep.config.toml"
+                       --target "${AGENT_CODEX_TIERS_FILE:-$HOME/.agent/codex-tiers.json}")
+    fi
+    # A config-path override still shares the default user skill aliases.
+    if [[ "${CODEX_SKILLS_DIR:-$HOME/.agents/skills}" == "$HOME/.agents/skills" ]]; then
+        other_homes+=(--also-home "$HOME/.codex")
+    fi
+    if [[ -n "${CODEX_GLOBAL_AGENTS:-}" &&
+          -e "$(dirname "$CODEX_GLOBAL_AGENTS")/agent-harness-installation.json" ]]; then
+        other_homes+=(--also-home "$(dirname "$CODEX_GLOBAL_AGENTS")")
+    fi
+    if [[ "${AGENT_INSTALL_SETUP_WRAPPED:-0}" == "1" ]]; then
+        python3 -B "$owner_guard" guard --codex-home "$codex_home" \
+            "${other_homes[@]}" "${native_files[@]}" --require-lease
+    else
+        exec python3 -B "$owner_guard" run --codex-home "$codex_home" \
+            "${other_homes[@]}" "${native_files[@]}" -- \
+            bash "$FRAMEWORK_ROOT/setup.sh" "$@"
+    fi
 }
 
 # ---------------------------------------------------------------------------
@@ -202,7 +262,8 @@ install_claude() {
 # ---------------------------------------------------------------------------
 install_codex() {
     echo "=== Codex CLI ==="
-    local target="${CODEX_CONFIG:-$HOME/.codex/config.toml}"
+    local codex_plain_targets=1
+    local target="${CODEX_CONFIG:-${CODEX_HOME:-$HOME/.codex}/config.toml}"
     local template="$FRAMEWORK_ROOT/adapters/codex/codex-config.toml.template"
     apply_template "$template" "$target"
     chmod +x "$FRAMEWORK_ROOT/adapters/codex/adapter.sh" \
@@ -237,7 +298,7 @@ install_codex() {
     # Global AGENTS.md (read by codex for EVERY session, any repo — distinct
     # from the project-scoped adapters/codex/AGENTS.md.template installed by
     # install_project()). Portable rules only, no repo-specific paths.
-    local agents_global_target="${CODEX_GLOBAL_AGENTS:-$HOME/.codex/AGENTS.md}"
+    local agents_global_target="${CODEX_GLOBAL_AGENTS:-${CODEX_HOME:-$HOME/.codex}/AGENTS.md}"
     local agents_global_template="$FRAMEWORK_ROOT/adapters/codex/AGENTS.global.md.template"
     apply_template "$agents_global_template" "$agents_global_target"
     python3 "$FRAMEWORK_ROOT/core/infra/sync-instructions.py" --codex "$agents_global_target"
@@ -801,7 +862,7 @@ PY
     #     Present profiles are also compared with codex's own model catalog
     #     (core/infra/codex-models.py check): exit 10 = a pin lags -> WARN with
     #     the apply command; exit 2 (no catalog) stays a plain PASS.
-    local codex_cfg="${CODEX_CONFIG:-$HOME/.codex/config.toml}"
+    local codex_cfg="${CODEX_CONFIG:-${CODEX_HOME:-$HOME/.codex}/config.toml}"
     if [[ ! -f "$codex_cfg" ]]; then
         add_row PASS "codex tier profiles — no codex config at ${codex_cfg/#$HOME/~} (check skipped)"
     else
@@ -1230,7 +1291,7 @@ print("main=%s reviewers=%s" % (m, ",".join(r) or "-"))' "$profile_file" 2>/dev/
     [[ "$(cd "$gs_root" 2>/dev/null && pwd -P)" == "$(cd "$HOME" 2>/dev/null && pwd -P)" ]] ||
         gs_claude+=("$gs_root/.claude/settings.json" "$gs_root/.claude/settings.local.json")
     local -a gs_other=(
-        "${CODEX_CONFIG:-$HOME/.codex/config.toml}" "${GEMINI_SETTINGS:-$HOME/.gemini/settings.json}"
+        "${CODEX_CONFIG:-${CODEX_HOME:-$HOME/.codex}/config.toml}" "${GEMINI_SETTINGS:-$HOME/.gemini/settings.json}"
     )
     if [[ -n "${AGENT_GATE_SINK_DIR:-}" && "${AGENT_GATE_SINK_TEST_RUN:-}" != "$AGENT_GATE_SINK_DIR" ]]; then
         gs_hits="process env AGENT_GATE_SINK_DIR=$(sanitize_display "$AGENT_GATE_SINK_DIR")"
@@ -1516,6 +1577,9 @@ if [[ $DO_INSTRUCTIONS -eq 1 ]]; then
         echo "--instructions-only cannot be combined with other install modes" >&2
         exit 2
     fi
+    if [[ $BOOTSTRAP_DRY_RUN -eq 0 ]]; then
+        codex_install_guard "${CODEX_HOME:-$HOME/.codex}" "$@"
+    fi
     instruction_mode=()
     if [[ $BOOTSTRAP_DRY_RUN -eq 1 ]]; then
         instruction_mode=(--check)
@@ -1542,6 +1606,12 @@ fi
 if [[ $DO_BOOTSTRAP -eq 1 ]]; then
     bootstrap
     exit $?
+fi
+
+# Do this before even a combined --claude/--hooks-only invocation can write.
+if [[ $DO_CODEX -eq 1 ]]; then
+    codex_target="${CODEX_CONFIG:-${CODEX_HOME:-$HOME/.codex}/config.toml}"
+    codex_install_guard "$(dirname "$codex_target")" "$@"
 fi
 
 [[ $DO_HOOKS -eq 1 ]]  && install_git_hooks
