@@ -219,10 +219,11 @@ Before asking for approval, lint and review the plan:
 ### 4. Route to approval
 
 Present the plan to the user and **exit plan mode** (ExitPlanMode). User approval
-is what triggers `plan-gate.py` to write `/tmp/agent-plan-approved`. From that
-point `spec-gate` allows edits for the rest of the session (the flag is the dedup —
-approve once, not per-edit). SessionStart/Stop clear the flag, so each new session
-starts unapproved.
+triggers `plan-gate.py` to write an owned record under
+`/tmp/agent-plan-approved.approved.d/` for the exact approving session. `spec-gate`
+checks that session's approval through `plan_approval.py`; a shared file's mere
+existence is insufficient. Approve once per session, not per edit. Startup and Stop
+preserve other sessions' state, and a new session has no approval of its own.
 
 This skill is complete when `spec.md` and `plan.md` both exist under
 `.agent/plans/<slug>/` and the plan has been routed through ExitPlanMode —

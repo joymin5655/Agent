@@ -9,9 +9,8 @@
 # Polarity note: this is the harness's first permission-WEAKENING hook, so its fail-open
 # direction is SILENCE (keep asking) — the opposite of the deny-gates' fail-open-allow.
 #
-# The hook hardcodes the shared /tmp/agent-plan-approved flag (reader coupled to
-# plan-gate.py's writer, same contract as spec-gate.py), so the battery toggles the REAL
-# path and save/restores any live session's flag. Workspace root is pinned via
+# A fixture copy relocates the approval base; tagged legacy records must match
+# the exact event session and the real shared flag is never changed. Root is pinned via
 # AGENT_PROJECT_DIR to the mktemp workdir; the sink is redirected via
 # AGENT_PLAN_ALLOW_SINK so the repo stays clean.
 #
@@ -84,13 +83,13 @@ ln -s "$OUTSIDE" "$WORK/src/linkout"
 # ---------------------------------------------------------------------------
 
 # evt <tool_name> <file_path>
-evt() { printf '{"event":"PreToolUse","tool_name":"%s","tool_input":{"file_path":"%s"},"cwd":"%s"}' "$1" "$2" "$WORK"; }
+evt() { printf '{"event":"PreToolUse","session_id":"test","tool_name":"%s","tool_input":{"file_path":"%s"},"cwd":"%s"}' "$1" "$2" "$WORK"; }
 
 # set_flag <present|absent|dir|fifo|symlink|hardlink|foreign>: plant the flag slot in a given shape
 set_flag() {
   rm -rf "$FLAG"
   case "$1" in
-    present)  : > "$FLAG" ;;
+    present)  printf 'approved at 2026-01-01T00:00:00 session=test' > "$FLAG" ;;
     dir)      mkdir "$FLAG" ;;
     fifo)     mkfifo "$FLAG" ;;
     symlink)  : > "$WORK/flag-target"; ln -s "$WORK/flag-target" "$FLAG" ;;

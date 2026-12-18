@@ -5,7 +5,7 @@ On new session start, reads the project agent registry (agents/master-registry.j
 or .claude/agents/registry.json) and emits a brief summary to stderr so the AI
 knows which specialist agents are available.
 
-Also cleans up per-session tmpfile flags from previous sessions.
+Legacy global flags are preserved: a new session has no ownership of them.
 
 Hook protocol: reads stdin (ignored), writes empty stdout (allow). Stderr is
 informational and visible in the AI transcript.
@@ -51,21 +51,11 @@ def find_registry(root: pathlib.Path) -> pathlib.Path | None:
 
 
 def cleanup_flags() -> None:
-    """Remove per-session tmpfile flags so old state doesn't leak across sessions."""
-    flags = [
-        "/tmp/agent-intent-feature",
-        "/tmp/agent-plan-approved",
-        "/tmp/agent-harness-mode",
-        "/tmp/agent-required-agents",
-        "/tmp/agent-dispatched-agents",
-    ]
-    for flag in flags:
-        try:
-            pathlib.Path(flag).unlink()
-        except FileNotFoundError:
-            pass
-        except OSError:
-            pass
+    """Preserve unowned legacy state, including approvals of resumed/peer sessions.
+
+    Approval readers now bind state to the event's exact session. Startup is not
+    proof that a previous execution ended, so it must not revoke that state.
+    """
 
 
 def check_env() -> None:

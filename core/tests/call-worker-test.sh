@@ -2017,7 +2017,7 @@ for have in set unset; do
         home_cwx home AGENT_WORKER_POLICY_CMD="$POLICY_ACC" HOME="$WORK/hh" CODEX_HOME=/caller/home; rc=$?
         want="/caller/home,"; wantpf="/caller/home"
     else
-        home_cwx home AGENT_WORKER_POLICY_CMD="$POLICY_ACC" HOME="$WORK/hh"; rc=$?
+        (unset CODEX_HOME; home_cwx home AGENT_WORKER_POLICY_CMD="$POLICY_ACC" HOME="$WORK/hh"); rc=$?
         want="<unset>,"; wantpf="<unset>"
     fi
     if [[ $rc -eq 0 && "$(home_of codex-acc)" == "$want" && "$(cat "$MARKERS/pf.home")" == "$wantpf" ]]; then

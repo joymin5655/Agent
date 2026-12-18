@@ -931,21 +931,33 @@ PY
     # 15b2. codex skills — install_codex links every skills/<name> into the dir Codex
     #       reads user skills from (default ~/.agents/skills; CODEX_SKILLS_DIR is a
     #       seam shared with install_codex). Only a codex config makes it relevant;
-    #       a missing or foreign entry means Codex cannot see that harness skill.
+    #       valid external/generated entries are visible, but source provenance
+    #       cannot be inferred from availability alone. Doctor never relinks them.
     if [[ -f "$codex_cfg" ]]; then
-        local cx_skills_dir="${CODEX_SKILLS_DIR:-$HOME/.agents/skills}" cx_skill cx_sname cx_missing_skills="" cx_total=0 cx_miss=0
+        local cx_skills_dir="${CODEX_SKILLS_DIR:-$HOME/.agents/skills}" cx_skill cx_sname cx_path cx_reason
+        local cx_missing_skills="" cx_total=0 cx_miss=0 cx_external=0
         for cx_skill in "$FRAMEWORK_ROOT"/skills/*/ "$FRAMEWORK_ROOT"/extras/skills/*/; do
             [[ -d "$cx_skill" ]] || continue
             cx_skill="${cx_skill%/}"; cx_sname="$(basename "$cx_skill")"
             cx_total=$((cx_total + 1))
-            if [[ "$(readlink "$cx_skills_dir/$cx_sname" 2>/dev/null)" != "$cx_skill" ]]; then
+            cx_path="$cx_skills_dir/$cx_sname"
+            if [[ -f "$cx_path/SKILL.md" && -r "$cx_path/SKILL.md" ]]; then
+                if [[ "$(readlink "$cx_path" 2>/dev/null)" != "$cx_skill" ]]; then
+                    cx_external=$((cx_external + 1))
+                fi
+            else
                 cx_miss=$((cx_miss + 1))
-                [[ $cx_miss -le 3 ]] && cx_missing_skills="${cx_missing_skills:+$cx_missing_skills, }$cx_sname"
+                cx_reason="missing-SKILL.md"
+                if [[ -L "$cx_path" && ! -e "$cx_path" ]]; then cx_reason="broken-link"; fi
+                [[ $cx_miss -le 3 ]] && cx_missing_skills="${cx_missing_skills:+$cx_missing_skills, }$cx_sname:$cx_reason"
             fi
         done
         if [[ $cx_miss -gt 0 ]]; then
-            add_row WARN "codex skills — $cx_miss of $cx_total harness skills not linked in ${cx_skills_dir/#$HOME/~} (e.g. $cx_missing_skills): run setup.sh --codex (an entry that exists and is not an Agent symlink is skipped by the installer; remove or relink it by hand)"
-        else
+            add_row WARN "codex skills — $cx_miss of $cx_total harness skills unavailable in ${cx_skills_dir/#$HOME/~} (e.g. $cx_missing_skills): restore missing SKILL.md or repair the broken target through its owning installer"
+        fi
+        if [[ $cx_external -gt 0 ]]; then
+            add_row WARN "codex skills — $cx_external external/generated projections visible in ${cx_skills_dir/#$HOME/~}; provenance unverified (preserved; check the owning installer)"
+        elif [[ $cx_miss -eq 0 ]]; then
             add_row PASS "codex skills — all $cx_total harness skills linked in ${cx_skills_dir/#$HOME/~}"
         fi
     fi

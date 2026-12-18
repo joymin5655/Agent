@@ -86,6 +86,12 @@ mode drops the plan-slug and run scope to sweep the *whole* routing log for
 the same leaks that happen outside any supervise run — ad-hoc `Explore` /
 execution dispatches that silently inherit the session top model — so the
 convention is measured for one-off work too, not only inside `/supervise`.
+`telemetry-digest.sh --model` separates measured, prompt-length-estimated, and missing usage.
+Missing usage is null rather than measured zero. Lifecycle start/stop observations are excluded
+from the usage aggregate; exact session/agent identities are counted separately from routing
+rows. Those counts are not additive because the lanes lack a shared dispatch ID. The relative
+workload proxy is not currency or a measured bill.
+
 Measurement alone doesn't change behavior — a 2026-07-11 audit found 7/7
 dispatches inheriting silently even with the observer live — so
 `core/hooks/model-routing-advisor.py` adds a decision-time counterpart: a

@@ -6,7 +6,7 @@
 #
 # Behavior:
 #   1. Register the current cwd as an active session in .agent/locks/active-sessions.json
-#   2. Garbage-collect stale entries (heartbeat > 30 min)
+#   2. Preserve peer registrations; cleanup is explicit maintenance
 #   3. Broadcast a 'started' event for multi-session visibility
 #   4. Emit a SessionStart additionalContext with:
 #      - Dashboard summary (other active sessions, locks, recent events)
@@ -29,27 +29,17 @@ resolve_canonical_root() {
 }
 
 ROOT="$(resolve_canonical_root)"
-SESSION_SH="$ROOT/core/infra/agent-session.sh"
+FRAMEWORK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SESSION_SH="$FRAMEWORK_ROOT/core/infra/agent-session.sh"
 [[ -x "$SESSION_SH" ]] || exit 0
 
 "$SESSION_SH" register-cwd >/dev/null 2>&1 || true
 
-# Auto GC on SessionStart:
-#   1. Prune git worktree admin entries for removed dirs
-#   2. Drop stale lock entries (heartbeat > 30min)
-#   3. Clean up worktrees whose branches are fully merged into origin/main
-git -C "$ROOT" worktree prune 2>/dev/null || true
-"$SESSION_SH" gc >/dev/null 2>&1 || true
-if [[ -x "$ROOT/core/infra/worktree-stale-cleanup.sh" ]]; then
-  "$ROOT/core/infra/worktree-stale-cleanup.sh" 2>/dev/null || true
-fi
+# The legacy coordinator's GC uses heartbeat age, not execution ownership.
+# Registration cleanup and worktree pruning are explicit maintenance actions.
 
-# Reset per-session supervisor flag files (so leftover state doesn't leak across sessions)
-rm -f /tmp/agent-intent-feature \
-      /tmp/agent-required-agents \
-      /tmp/agent-dispatched-agents \
-      /tmp/agent-harness-mode \
-      /tmp/agent-supervisor-analysis.json 2>/dev/null || true
+# Legacy global flags have no session ownership evidence. Session startup must
+# preserve them while peer sessions may still depend on them.
 
 # Broadcast 'started' event so other sessions see this one come online.
 # Fall back to main-tree-tagged session_id when no AGENT_SESSION_ID and no worktree.

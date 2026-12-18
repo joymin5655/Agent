@@ -270,7 +270,7 @@ assert ev["tool_use_id"] == "conv-1234:3", ev
 if PROJ_SRC="$PROJ/src" PLUGIN_DIR="$PLUGIN" python3 - "$DUMP_FILE" <<'PY'
 import json, os, sys
 rows = [l.rstrip("\n").split("\t", 4) for l in open(sys.argv[1]) if l.strip()]
-proj = os.environ["PROJ_SRC"]
+proj = os.path.normpath(os.environ["PROJ_SRC"])
 for hook, pwd, _g, _o, ev in rows:
     ev = json.loads(ev)
     assert ev["cwd"] == proj, ev["cwd"]
@@ -283,7 +283,7 @@ agy PreToolUse "$(mk run_command "$(J CommandLine="echo hi")")"
 if PROJ_DIR="$PROJ" python3 - "$DUMP_FILE" <<'PY'
 import json, os, sys
 rows = [l.rstrip("\n").split("\t", 4) for l in open(sys.argv[1]) if l.strip()]
-assert rows and all(json.loads(r[4])["cwd"] == os.environ["PROJ_DIR"] for r in rows)
+assert rows and all(json.loads(r[4])["cwd"] == os.path.normpath(os.environ["PROJ_DIR"]) for r in rows)
 assert all(os.path.realpath(r[1]) == os.path.realpath(os.environ["PROJ_DIR"]) for r in rows)
 PY
 then ok "cwd-falls-back-to-workspacePaths"; else bad "cwd-falls-back-to-workspacePaths" "$(head -c 300 "$DUMP_FILE")"; fi
@@ -482,6 +482,119 @@ dump_check "send-input-terminate-runs-no-hook" 'assert rows == [], rows'
 # The real chain denies a destructive command typed through send_command_input, as through run_command.
 AD="$REAL_ADAPTER"
 pre_expect "real-send-input-destructive-deny" deny "$(mk send_command_input "$(J CommandId=c1 Input="rm -rf /")")"
+
+echo "=== Current task input and effective working directory ==="
+fake_fw
+: > "$DUMP_FILE"
+pre_expect "manage-task-input-passthrough" ask \
+    "$(mk manage_task '{"Action":"send_input","TaskId":"task-1","Input":"echo safe"}')"
+dump_check "manage-task-input-runs-existing-bash-chain" '
+assert [r["hook"] for r in rows] == ["pre-tool-guard.sh", "loop-write-guard.py", "r4-mutex-check.sh", "floor-guard.py"], rows
+assert all(r["ev"]["tool_name"] == "Bash" and r["ev"]["tool_input"] == {"command": "echo safe"} for r in rows), rows
+assert all(r["ev"]["session_id"] == "conv-1234" for r in rows), rows
+'
+setmode pre-tool-guard.sh deny
+pre_expect "manage-task-input-obeys-deny" deny \
+    "$(mk manage_task '{"Action":"send_input","Input":"echo safe"}')" "stub says no"
+setmode pre-tool-guard.sh ask
+pre_expect "manage-task-input-obeys-force-ask" force_ask \
+    "$(mk manage_task '{"Action":"send_input","Input":"echo safe"}')" "stub wants approval"
+setmode pre-tool-guard.sh silent
+for action in list status kill; do
+    : > "$DUMP_FILE"
+    pre_expect "manage-task-non-input-host-ask[$action]" ask "$(mk manage_task "$(J Action="$action" TaskId=task-1)")"
+    dump_check "manage-task-non-input-no-hooks[$action]" 'assert rows == [], rows'
+done
+for args in '{}' '{"Action":null}' '{"Action":false}' '{"Action":[]}' \
+    '{"Action":"pause"}' '{"Action":"send_input"}' '{"Action":"send_input","Input":42}'; do
+    pre_expect "manage-task-invalid-shape-deny[$args]" deny "$(mk manage_task "$args")"
+done
+AD="$REAL_ADAPTER"
+pre_expect "real-manage-task-destructive-deny" deny \
+    "$(mk manage_task '{"Action":"send_input","TaskId":"task-1","Input":"rm -rf /"}')"
+
+fake_fw
+OTHER="$WORK/other"; mkdir -p "$OTHER"
+CTX="$(J cwd="$PROJ/src")"
+MULTI_CTX=$(_A="$OTHER" _B="$PROJ" _C="$PROJ/src" python3 -c \
+    'import json,os; print(json.dumps({"workspacePaths":[os.environ["_A"],os.environ["_B"]],"cwd":os.environ["_C"]}))')
+: > "$DUMP_FILE"
+pre_expect "common-cwd-beats-first-workspace" ask "$(mk run_command "$(J CommandLine=true)" "$MULTI_CTX")"
+dump_check "common-cwd-is-event-and-process-context" '
+assert rows and all(r["ev"]["cwd"].endswith("/proj/src") and r["pwd"].endswith("/proj/src") for r in rows), rows
+'
+: > "$DUMP_FILE"
+pre_expect "explicit-cwd-beats-common" ask "$(mk run_command "$(J CommandLine=true Cwd="$OTHER")" "$CTX")"
+dump_check "explicit-cwd-is-used" '
+assert rows and all(r["ev"]["cwd"].endswith("/other") and r["pwd"].endswith("/other") for r in rows), rows
+'
+: > "$DUMP_FILE"
+pre_expect "relative-file-uses-common-cwd" ask "$(mk write_to_file "$(J TargetFile=note.md CodeContent=hello)" "$MULTI_CTX")"
+dump_check "relative-file-common-cwd-shape" '
+assert rows and all(r["ev"]["cwd"].endswith("/proj/src") and r["ev"]["tool_input"]["file_path"].endswith("/proj/src/note.md") for r in rows), rows
+'
+: > "$DUMP_FILE"
+pre_expect "manage-task-uses-common-cwd" ask \
+    "$(mk manage_task '{"Action":"send_input","Input":"echo safe"}' "$MULTI_CTX")"
+dump_check "manage-task-common-cwd-shape" 'assert rows and all(r["ev"]["cwd"].endswith("/proj/src") for r in rows), rows'
+for bad in '"relative"' '""' 'null' '42' '"/tmp/\u0000bad"' '"/definitely-absent-agy-audit-directory"'; do
+    BAD_ARGS=$(_BAD="$bad" python3 -c 'import json,os; print(json.dumps({"CommandLine":"true","Cwd":json.loads(os.environ["_BAD"])}))')
+    BAD_CTX=$(_BAD="$bad" python3 -c 'import json,os; print(json.dumps({"cwd":json.loads(os.environ["_BAD"])}))')
+    : > "$DUMP_FILE"
+    pre_expect "invalid-explicit-cwd-never-falls-back[$bad]" deny \
+        "$(mk run_command "$BAD_ARGS" "$CTX")" "tool Cwd"
+    dump_check "invalid-explicit-cwd-no-hook[$bad]" 'assert rows == [], rows'
+    : > "$DUMP_FILE"
+    pre_expect "invalid-common-cwd-never-falls-back[$bad]" deny \
+        "$(mk run_command '{"CommandLine":"true"}' "$BAD_CTX")" "common cwd"
+    dump_check "invalid-common-cwd-no-hook[$bad]" 'assert rows == [], rows'
+done
+: > "$DUMP_FILE"
+pre_expect "explicit-valid-ignores-invalid-common" ask \
+    "$(mk run_command "$(J CommandLine=true Cwd="$PROJ")" '{"cwd":null}')"
+dump_check "explicit-valid-context-used" 'assert rows and all(r["ev"]["cwd"].endswith("/proj") for r in rows), rows'
+pre_expect "ambiguous-multi-root-deny" deny \
+    "$(mk run_command '{"CommandLine":"true"}' '{"workspacePaths":["/tmp","/var"]}')"
+pre_expect "missing-context-deny" deny \
+    "$(mk run_command '{"CommandLine":"true"}' '{"workspacePaths":[]}')"
+pre_expect "unknown-tool-keeps-host-policy-without-cwd" ask \
+    "$(mk view_file '{"AbsolutePath":"/tmp/x"}' '{"cwd":null}')"
+: > "$DUMP_FILE"
+agy PostToolUse "$(mk run_command '{"CommandLine":"true"}' '{"cwd":"relative"}')"
+if [[ "$OUT" == '{}' && $RC -eq 0 ]] && grep -qi 'skipped' "$ERR_FILE"; then ok "invalid-post-cwd-warns-and-skips"; else bad "invalid-post-cwd-warns-and-skips" "$OUT $(cat "$ERR_FILE")"; fi
+dump_check "invalid-post-cwd-no-hook" 'assert rows == [], rows'
+: > "$DUMP_FILE"
+agy Stop "$(stop_in '{"cwd":"relative"}')"
+if [[ "$(dec "$OUT")" == stop && $RC -eq 0 ]] && grep -qi 'skip' "$ERR_FILE"; then ok "invalid-stop-cwd-warns-and-stops"; else bad "invalid-stop-cwd-warns-and-stops" "$OUT $(cat "$ERR_FILE")"; fi
+dump_check "invalid-stop-cwd-no-hook" 'assert rows == [], rows'
+: > "$DUMP_FILE"
+agy Stop "$(stop_in "$MULTI_CTX")"
+dump_check "stop-uses-common-cwd" 'assert rows and all(r["ev"]["cwd"].endswith("/proj/src") and r["pwd"].endswith("/proj/src") for r in rows), rows'
+
+if python3 -B - "$REPO_ROOT" "$WORK" <<'PY'
+import importlib.util, os, sys
+from unittest.mock import patch
+spec = importlib.util.spec_from_file_location("agy_race", os.path.join(sys.argv[1], "adapters/antigravity/adapter.py"))
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+gone = os.path.join(sys.argv[2], "vanished"); os.mkdir(gone); os.rmdir(gone)
+with patch.object(mod.subprocess, "run") as launch:
+    rc, _, _ = mod._run_hook("/unused-hook", {"cwd": gone}, 1)
+    assert rc != 0 and not launch.called, "missing directory reached subprocess"
+def disappear(*args, **kwargs):
+    assert kwargs["cwd"] == os.path.normpath(gone), "selected cwd was replaced"
+    raise FileNotFoundError("fixture directory disappeared")
+with patch.object(mod.os.path, "isdir", return_value=True), patch.object(mod.subprocess, "run", side_effect=disappear):
+    rc, _, _ = mod._run_hook("/unused-hook", {"cwd": gone}, 1)
+    assert rc != 0, rc
+PY
+then ok "lost-cwd-never-spawns-with-process-default"; else bad "lost-cwd-never-spawns-with-process-default" "missing context reached subprocess or fallback cwd"; fi
+
+fake_fw
+: > "$DUMP_FILE"
+out=$(printf '%s' "$(mk manage_task '{"Action":"send_input","Input":"echo safe"}')" \
+    | (cd "$PLUGIN" && AGENT_ANTIGRAVITY_WORKER=1 bash "$AD" PreToolUse 2>/dev/null))
+if [[ "$(dec "$out")" == deny ]]; then ok "worker-denies-current-task-input"; else bad "worker-denies-current-task-input" "$out"; fi
+dump_check "worker-task-input-runs-no-hook" 'assert rows == [], rows'
 # Matcher drift: every tool the adapter maps must be inside the plugin's PreToolUse matcher.
 if python3 - "$REPO_ROOT" <<'PY'
 import json, os, re, sys

@@ -12,8 +12,8 @@
 #   (b) pre-tool-guard.sh, AGENT_LOG_ORIGIN=test  -> origin "test"
 #   (c) model-routing-observer.py, AGENT_LOG_ORIGIN unset -> origin "session"
 #   (d) model-routing-observer.py, AGENT_LOG_ORIGIN=test  -> origin "test"
-#   (e) running pre-tool-guard-test.sh itself under AGENT_LOG_ORIGIN=test ->
-#       its own last-written log record carries origin=="test"
+#   (e) running pre-tool-guard-test.sh --log-origin-probe under AGENT_LOG_ORIGIN=test ->
+#       the same run_case and guard writer record origin=="test", without a second full battery
 #
 # Usage: bash core/tests/log-origin-test.sh
 # Exit 0: all pass. Exit 1: one or more failures.
@@ -114,12 +114,13 @@ run_routing "$SINK_D" test
 [[ "$(routing_last_origin "$SINK_D")" == "test" ]]
 check "routing-explicit-origin-test" $?
 
-# --- (e) pre-tool-guard-test.sh's OWN records, run under AGENT_LOG_ORIGIN=test
+# --- (e) the security battery's shared run_case and real writer, using its compact probe
 echo
-echo "=== (e) pre-tool-guard-test.sh under AGENT_LOG_ORIGIN=test -> its last record origin=='test' ==="
+echo "=== (e) pre-tool-guard-test.sh --log-origin-probe -> its record origin=='test' ==="
 PROJ_E="$WORK/proj-e"
 mkdir -p "$PROJ_E"
-( AGENT_PROJECT_DIR="$PROJ_E" AGENT_GATE_SINK_DIR="$PROJ_E/.agent/logs" AGENT_LOG_ORIGIN=test bash "$REPO_ROOT/core/tests/pre-tool-guard-test.sh" >/dev/null 2>&1 )
+( AGENT_PROJECT_DIR="$PROJ_E" AGENT_GATE_SINK_DIR="$PROJ_E/.agent/logs" AGENT_LOG_ORIGIN=test bash "$REPO_ROOT/core/tests/pre-tool-guard-test.sh" --log-origin-probe >/dev/null 2>&1 )
+check "pre-tool-guard-log-origin-probe-exit-0" $?
 [[ "$(guard_last_origin "$PROJ_E")" == "test" ]]
 check "pre-tool-guard-test-battery-tags-origin-test" $?
 

@@ -268,16 +268,33 @@ point at an executable adapter), WARN (not installed while `agy` is on PATH) or 
 Restart any running agy session after installing.
 
 **Events and tools.** The plugin wires `PreToolUse`, `PostToolUse` and `Stop`, one adapter
-command per event (agy sends no event name on stdin, so it comes from argv). The `PreToolUse`
-matcher is
-`run_command|send_command_input|write_to_file|replace_file_content|multi_replace_file_content`
-(`PostToolUse` omits `send_command_input`). The adapter maps them to the canonical `Bash`,
-`Write` and `Edit` events (`send_command_input` becomes a `Bash` event carrying the typed
-`Input`: text sent into a live shell is a command in all but name, and a call without a string
-`Input` is denied unless it only sets `Terminate`; `multi_replace_file_content`
-becomes one `Edit` per chunk, capped at 100) and runs the same core-hook chains as the Codex
+command per event. The binding's argv supplies the event, including for older payloads without
+`hookEventName`. `PreToolUse` matches `run_command`, `send_command_input`, `manage_task`,
+`write_to_file`, `replace_file_content` and `multi_replace_file_content`.
+`PostToolUse` omits both task-input tools. The adapter maps them to canonical `Bash`,
+`Write` and `Edit` events and runs the same core-hook chains as the Codex
 template; `core/tests/antigravity-adapter-test.sh` fails if the two drift. Mapping and canonical
-fields: [`docs/hook-protocol.md`](../../docs/hook-protocol.md) §13. `PostToolUse` hooks
+fields are fixture-tested; the historical live probes above remain version-specific.
+
+The [official hook reference](https://antigravity.google/docs/hooks/) documents `manage_task`
+with `Action`, optional `TaskId` and optional `Input`. For `Action: "send_input"`, a string
+`Input` becomes a `Bash` event carrying that exact text. Missing, non-string or unknown actions,
+and missing/non-string input for `send_input`, deny before a core hook runs. The known actions
+`list`, `status` and `kill` remain subject to the host's permissions without pretending they are
+shell commands. `TaskId` is not a shell command, path or canonical session ID. This guards input
+in the caller's directory context; it does not independently establish a background task's cwd.
+The legacy `send_command_input` path still guards its string `Input`, except a terminate-only
+call; `multi_replace_file_content` becomes one `Edit` per chunk, capped at 100.
+
+**Effective directory.** An explicit command-tool `Cwd` takes precedence over the common `cwd`
+field. When both are absent, exactly one legacy `workspacePaths` root is required. A selected
+value must be a non-empty absolute directory path without a NUL, and is normalized before use.
+A present invalid higher-priority value never selects a lower-priority project. Multiple roots
+without a directory are ambiguous and deny a covered `PreToolUse`. A directory that disappears
+before launch returns an error; hooks never fall back to the plugin process directory.
+`PostToolUse` and `Stop` report invalid context on stderr and skip their observers.
+
+`PostToolUse` hooks
 (`circuit-breaker.py`, `verify-observer.py`, `r4-file-mutex-register.sh`) run after the call as
 observers and their stdout is discarded, so circuit-breaker's "change your approach" context
 never reaches the model on agy (only its state file and the r4 register hook's side effect are
@@ -331,11 +348,15 @@ write tools) as well as Claude's. Advisories it prints are not relayed (Stop rel
 
 **Not covered.**
 
-- No `SessionStart`, `UserPromptSubmit` or `SessionEnd` equivalent is wired (agy's own event
-  set has none that maps cleanly); `PreInvocation`/`PostInvocation` are left unwired.
+- The official runtime supports `SessionStart` and startup `injectSteps`; this adapter does not
+  wire it. Reusing shared startup scripts would also introduce cleanup, inventory and session
+  ownership side effects, which require a separate design. `UserPromptSubmit`/`SessionEnd`
+  mappings and `PreInvocation`/`PostInvocation` are also unwired. Official capability does not
+  establish installed native execution coverage.
 - Tools outside the matcher are not guarded: `view_file`, MCP tools, browser tools,
   `invoke_subagent`, `command_status` (read-only) and anything else agy adds. The tool set was
-  not enumerated from a live agy; only `send_command_input` was added after review.
+  not enumerated from a live agy. The task-input schemas above are fixture-tested; current native
+  tool-call coverage remains unverified.
 - Interactive `ask`/`force_ask` UX is not measured, so the user-visible behavior of the
   pass-through with a matching permission rule, and of `force_ask` headless, is unverified.
 - Relaying `PostToolUse` `additionalContext` or `Stop` advisories to agy is unmeasured; both are
@@ -344,8 +365,8 @@ write tools) as well as Claude's. Advisories it prints are not relayed (Stop rel
   probe was blocked). Do not rely on the plugin as the only control in that mode.
 - Whether agy honors `{"decision":"continue"}` on Stop, and whether a `PostToolUse` `error`
   can be a non-string, are unverified (the adapter stringifies non-strings).
-- Because the hook's cwd is the plugin directory, the adapter takes the workspace from
-  `run_command`'s `Cwd` or `workspacePaths[0]` and never from its own cwd.
+- The effective-directory checks above preserve legacy single-root payloads; they do not infer
+  the directory of an arbitrary background task from its `TaskId`.
 
 ## Worker threat model (drift from 1.1.14)
 

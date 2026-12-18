@@ -3,8 +3,8 @@
 
 Matcher: PreToolUse Write|Edit|MultiEdit (registered LAST in the chain).
 
-Once the user has approved a plan this session (plan-gate.py wrote the shared
-/tmp/agent-plan-approved flag), edits to in-workspace, non-risk files are
+Once the user has approved a plan this session (plan-gate.py wrote an exact-session
+record), edits to in-workspace, non-risk files are
 auto-allowed (permissionDecision "allow") so the native permission prompt stops
 firing on every step of the approved work.
 
@@ -45,13 +45,13 @@ Registered in docs/gate-registry.md (GATE plan-scope-allow).
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
 
-# Shared flag — hardcoded on purpose (writer: plan-gate.py; cleared by
-# session-init.py at SessionStart and session-close.sh at Stop).
+import plan_approval
+
+# Shared approval base; the helper requires this event's exact session owner.
 PLAN_FLAG = "/tmp/agent-plan-approved"
 
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit"}
@@ -133,15 +133,8 @@ def log_allow(root, file_path):
         pass  # telemetry must never block the decision
 
 
-def plan_flag_approved():
-    """Approval = a regular file we own with a single link. lstat, so a symlink,
-    directory, FIFO, hard link or foreign-owned file planted in /tmp is not approval.
-    Same predicate in spec-gate.py and plan-scope-allow.py."""
-    try:
-        st = os.lstat(PLAN_FLAG)
-    except OSError:
-        return False
-    return stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and st.st_nlink == 1
+def plan_flag_approved(session=""):
+    return plan_approval.approved(session, PLAN_FLAG)
 
 
 def main():
@@ -163,7 +156,7 @@ def main():
     if not isinstance(file_path, str) or not file_path.strip():
         return
 
-    if not plan_flag_approved():
+    if not plan_flag_approved(plan_approval.event_session(event)):
         return
 
     for pattern in NEVER_ALLOW:

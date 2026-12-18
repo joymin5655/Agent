@@ -7,11 +7,9 @@
 #   advisory == hookSpecificOutput additionalContext (dryrun mode, never a stop)
 #   allow    == empty stdout                       (flag present / out of scope / skip / off)
 #
-# The gate's dedup is the plan-approval flag: once it exists EVERY edit passes.
-# spec-gate hardcodes the shared /tmp/agent-plan-approved (no env override — the
-# reader must stay coupled to plan-gate.py's writer), so the battery toggles that
-# REAL path and save/restores any live session's flag on entry/exit so it is never
-# clobbered. The dryrun sink is redirected into a work dir so the repo stays clean.
+# Approval is bound to the event's exact session, including owner-tagged legacy
+# records. A fixture copy relocates the shared path; real session flags are never
+# changed. The dryrun sink is redirected into a work dir so the repo stays clean.
 #
 # Deny-vs-ask: the gate uses `ask` (not tdd-guard's `deny`) — a planning-discipline
 # gate is REVERSIBLE (the edit isn't destructive; the escape is trivial: approve a
@@ -74,13 +72,13 @@ trap cleanup EXIT
 # event builders + runner
 # ---------------------------------------------------------------------------
 
-evt() { printf '{"event":"PreToolUse","tool_name":"Write","tool_input":{"file_path":"%s"}}' "$1"; }
+evt() { printf '{"event":"PreToolUse","session_id":"test","tool_name":"Write","tool_input":{"file_path":"%s"}}' "$1"; }
 
 # set_flag <present|absent|dir|fifo|symlink|hardlink|foreign>: plant the flag slot in a given shape
 set_flag() {
   rm -rf "$FLAG"
   case "$1" in
-    present)  : > "$FLAG" ;;
+    present)  printf 'approved at 2026-01-01T00:00:00 session=test' > "$FLAG" ;;
     dir)      mkdir "$FLAG" ;;
     fifo)     mkfifo "$FLAG" ;;
     symlink)  : > "$WORK/flag-target"; ln -s "$WORK/flag-target" "$FLAG" ;;

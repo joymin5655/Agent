@@ -101,7 +101,7 @@ Independent of stdout JSON, exit codes follow this convention:
 | Exit code | Meaning |
 |---|---|
 | `0` | Hook ran successfully (decision in stdout, or empty for pass-through) |
-| `1` | Hook errored — behavior now differs by adapter. The Claude adapter still **fails open**: it silently passes when a named core hook is missing or crashes. The **Codex native adapter fails closed on `PreToolUse`** (XRH-02, delivered): any hook exit other than `0`, a timeout, or unparseable output becomes an explicit `deny` JSON on stdout (exit `0` — Codex would continue the tool call on any non-zero exit other than `2`); so does a core hook that is missing or not executable in the checkout, or a missing `python3` (static deny from `adapter.sh`); non-`PreToolUse` events stay fail-open (warned on stderr). The **Antigravity adapter** (W5) fails closed on `PreToolUse` the same way (any failure becomes an explicit `deny`; it exits `0`), and its `PostToolUse` and `Stop` failures are warned on stderr only |
+| `1` | Hook errored — behavior now differs by adapter. The Claude adapter reports missing/non-executable targets on stderr and exits `1`, and preserves executed hook statuses. Enforcing synchronous `PreToolUse` registrations use native `onFailure: "block"` (Claude Code 2.1.295+); advisory and observer registrations retain the host default. This is not an event-independent fail-closed guarantee. The **Codex native adapter fails closed on `PreToolUse`** (XRH-02, delivered): any hook exit other than `0`, a timeout, or unparseable output becomes an explicit `deny` JSON on stdout (exit `0` — Codex would continue the tool call on any non-zero exit other than `2`); so does a core hook that is missing or not executable in the checkout, or a missing `python3` (static deny from `adapter.sh`); non-`PreToolUse` events stay fail-open (warned on stderr). The **Antigravity adapter** (W5) fails closed on `PreToolUse` the same way (any failure becomes an explicit `deny`; it exits `0`), and its `PostToolUse` and `Stop` failures are warned on stderr only |
 | `2` | Hook explicit DENY — runtime should block (Claude Code shorthand; equivalent to JSON `deny`) |
 | `15` | Project risk area trip — secret leak detected (auto-ship convention) |
 | `12-16` | Risk-area-specific abort codes — configurable in `hook-config.yml` |
@@ -393,10 +393,17 @@ Antigravity CLI (`agy`). Unlike the other adapters it takes the **event name fro
 because agy's hook stdin carries none, and it runs the whole core-hook chain for that event
 itself (agy's combine order for several hooks on one event is undocumented). Canonical
 events it emits: `ai: "antigravity"`, `session_id` = agy `conversationId`, `cwd` from
-`run_command`'s `Cwd` or `workspacePaths[0]` (never the hook's own cwd, which is the plugin
-folder), and `transcript_path` from `transcriptPath`. Tool mapping: `run_command` to `Bash`,
+the first present value of tool `Cwd`, common envelope `cwd`, or a sole legacy
+`workspacePaths` entry. A present invalid higher-priority value or ambiguous multi-root context
+is rejected; the plugin process directory is never a fallback. Directory disappearance before
+execution also prevents spawning. Invalid observer context warns and skips. Other fields include
+`transcript_path` from `transcriptPath`. Tool mapping: `run_command` and
+`manage_task` with `Action: "send_input"` to `Bash` (using `Input` as the command),
 `write_to_file` to `Write`, `replace_file_content` and each `multi_replace_file_content` chunk
-to `Edit`.
+to `Edit`. Task `list`/`status`/`kill` actions retain host permission handling; malformed
+actions or input deny. Legacy `send_command_input` stays supported. Input-only inspection cannot
+establish the target process history or working directory. Google supports a `SessionStart`
+event, but this adapter does not wire it or claim startup continuity coverage.
 
 The output wire format is agy's, not the canonical one: `{"decision":"deny"|"ask","reason":...}`
 on `PreToolUse` (plus `"force_ask"` for a core-hook `ask`, which agy documents as ignoring
@@ -411,9 +418,13 @@ Details, chains and limits: `adapters/antigravity/README.md` ("Native hooks (plu
 
 Every command hook in `hooks/hooks.json` carries an explicit `timeout` (seconds); without
 one Claude Code applies a 600 s default, so a hung hook would stall the session for ten
-minutes. A hook the host kills on timeout is a **non-blocking error**: on `PreToolUse` the
-tool call proceeds, so a timeout is fail-open. The values below are therefore generous
-ceilings, not budgets. A typical invocation through the adapter costs about 0.4 s (1 s for
+minutes. Claude Code 2.1.295+ supports `onFailure: "block"` for enforcing synchronous
+`PreToolUse` registrations, covering timeout/nonzero/invalid-output failures. Other registrations
+retain the host default non-blocking error behavior. This option has no effect on `Stop`,
+`SubagentStop`, `TaskCompleted`, `TeammateIdle`, or background hooks; an intentionally swallowed
+error returning success is also outside its scope. See the [official failure policy][failure-policy].
+The values below are generous ceilings, not budgets. A typical invocation through the adapter
+costs about 0.4 s (1 s for
 `agent-session-start.sh`), so each ceiling is 15x or more above normal runtime. Two guards
 keep an internal budget of their own: `pre-tool-guard.sh` arms a 2 s alarm that decides a
 deny itself, and `loop-write-guard.py` arms a 20 s alarm (`AGENT_LOOP_GUARD_TIMEOUT` can
@@ -433,3 +444,5 @@ only inspects `Bash` commands and MCP tool names, and the `WorktreeCreate` /
 `WorktreeRemove` branch is never wired, so every other tool exited 0 after a bash + jq
 spawn. `adapters/claude-code/settings.json.template` mirrors the matcher but not the
 timeouts.
+
+[failure-policy]: https://code.claude.com/docs/en/hooks#block-the-action-when-a-hook-fails

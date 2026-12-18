@@ -95,6 +95,34 @@ else
   ok "f: bad JSON fails loud"
 fi
 
+# --- (g) failure policy is behavior, not just the hook inventory ---
+fixture "$DIR/g1.json" "/p" "$(h /p observer.py)" ',
+    "PreToolUse": [ { "matcher": "Bash", "hooks": [
+      { "type": "command", "command": "/p/adapter.sh guard.sh", "onFailure": "block" }
+    ] } ]'
+fixture "$DIR/g2.json" "/p" "$(h /p observer.py)" ',
+    "PreToolUse": [ { "matcher": "Bash", "hooks": [
+      { "type": "command", "command": "/p/adapter.sh guard.sh" }
+    ] } ]'
+if OUT="$(bash "$GATE" "$DIR/g1.json" "$DIR/g2.json")"; then
+  no "g: missing failure policy fails" "expected exit 1, got pass"
+else
+  if grep -q "PreToolUse" <<<"$OUT" && grep -q "guard.sh" <<<"$OUT"; then
+    ok "g: missing failure policy fails naming event + hook"
+  else
+    no "g: missing failure policy fails naming event + hook" "diff not named in: $OUT"
+  fi
+fi
+
+# --- (h) observer background behavior must not diverge between installers ---
+fixture "$DIR/h1.json" "/p" '{ "type": "command", "command": "/p/adapter.sh observer.py", "async": true }'
+fixture "$DIR/h2.json" "/p" "$(h /p observer.py)"
+if bash "$GATE" "$DIR/h1.json" "$DIR/h2.json" >/dev/null; then
+  no "h: background policy drift fails" "expected exit 1, got pass"
+else
+  ok "h: background policy drift fails"
+fi
+
 echo ""
 echo "=== hook-template-parity-test: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]] || exit 1

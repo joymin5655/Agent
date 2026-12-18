@@ -10,7 +10,7 @@ plan that cites memory but carries no live-source evidence (file:line or
 command output) does not get the flag; spec-gate then asks before edits.
 
 Hook protocol: reads canonical event JSON from stdin, writes empty stdout (allow).
-Side-effect: writes /tmp/agent-plan-approved with timestamp.
+Side-effect: writes exact-session approval state alongside the legacy flag.
 """
 
 import json
@@ -20,7 +20,8 @@ import re
 import stat
 import sys
 import time
-from datetime import datetime
+
+import plan_approval
 
 # Approval flag path. Overridable via AGENT_PLAN_FLAG so tests can exercise the
 # gate against a throwaway path instead of clobbering the live session flag that
@@ -421,24 +422,7 @@ def clear_withheld(sid: str) -> None:
 
 
 def write_flag(sid: str) -> None:
-    # Same discipline as the withheld marker: no symlink follow, single link only,
-    # truncate after validation (a planted link must not get a victim file rewritten).
-    try:
-        data = f"approved at {datetime.now().isoformat()} session={sid}".encode("utf-8")
-        fd = _open_regular(str(PLAN_FLAG), os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
-    except (OSError, UnicodeError):
-        return
-    try:
-        st = os.fstat(fd)
-        try:
-            _write_all(fd, data)
-        except OSError:
-            # A flag without its session tail must not stay as an approval; drop only ours.
-            _unlink_if_same(str(PLAN_FLAG), (st.st_dev, st.st_ino))
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
+    plan_approval.write(sid, PLAN_FLAG)
 
 
 def notice(message: str) -> None:
@@ -453,14 +437,8 @@ def withhold(sid: str) -> None:
         where, pruned, problem = set_withheld(sid) if sid else ("none", [], "")
     except Exception as exc:  # never let a recording failure pass silently
         where, pruned, problem = "none", [], f"internal error: {type(exc).__name__}"
-    cleared = False
-    if PLAN_FLAG.exists() and sid and flag_session(PLAN_FLAG) == sid:
-        try:
-            PLAN_FLAG.unlink()
-        except OSError:
-            pass
-    if not PLAN_FLAG.exists():
-        cleared = True
+    plan_approval.revoke(sid, PLAN_FLAG)
+    cleared = not plan_approval.approved(sid, PLAN_FLAG)
     base = (
         "plan-gate: plan cites memory without live-source evidence. Memory is a "
         "trigger, not proof - re-verify each factual claim against the source "
@@ -522,7 +500,8 @@ def run() -> None:
         return
 
     tool_name = data.get("tool_name", "")
-    sid = str(data.get("session_id") or "")
+    raw_sid = data.get("session_id")
+    sid = raw_sid if isinstance(raw_sid, str) else ""
     tool_input = data.get("tool_input")
     if not isinstance(tool_input, dict):
         tool_input = {}

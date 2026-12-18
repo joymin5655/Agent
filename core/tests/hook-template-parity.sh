@@ -19,8 +19,8 @@
 # and strip its directory — the core-hook filename the adapter dispatches. This
 # erases both path-prefix conventions identically (same extraction the doctor's
 # hooks.json check uses). Comparison is exact per (event, matcher), including
-# hook ORDER within a matcher — chain order is behavior (e.g. quality gate
-# before session close).
+# hook ORDER and failure/background policy within a matcher — these affect whether
+# a guard can block. Timeout values retain the installers' existing defaults.
 
 set -u
 
@@ -43,11 +43,17 @@ def inventory(path):
             # Assumes every wired command is "<prefixed-adapter-path> <hook-name>"
             # with no trailing args (true for the whole current chain); a future
             # entry with trailing flags would need a smarter extraction.
-            names = [
-                h.get("command", "").split()[-1].rsplit("/", 1)[-1].strip('"')
+            handlers = [
+                {
+                    "name": h.get("command", "").split()[-1].rsplit("/", 1)[-1].strip('"'),
+                    "type": h.get("type", "command"),
+                    "onFailure": h.get("onFailure"),
+                    "async": h.get("async", False),
+                    "asyncRewake": h.get("asyncRewake", False),
+                }
                 for h in g.get("hooks", [])
             ]
-            inv.setdefault(event, {})[matcher] = names
+            inv.setdefault(event, {})[matcher] = handlers
     return inv
 
 try:

@@ -383,7 +383,7 @@ RC_P=$?
 # prints for a single-record run — a successful line-forge (the embedded \n)
 # would add an extra physical line beyond that fixed shape.
 LINE_COUNT_P="$(printf '%s\n' "$OUT_P" | wc -l | tr -d ' ')"
-[[ "$LINE_COUNT_P" -eq 14 ]]; check "model-fuzz-no-forged-extra-line" $?
+[[ "$LINE_COUNT_P" -eq 17 ]]; check "model-fuzz-no-forged-extra-line" $?
 # no raw control bytes (e.g. the injected ESC) reached stdout — grep -P isn't
 # portable to macOS's BSD grep, so check byte-for-byte in python3 instead.
 printf '%s' "$OUT_P" | python3 -c "import sys; data = sys.stdin.buffer.read(); sys.exit(1 if b'\x1b' in data else 0)"

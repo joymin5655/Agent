@@ -92,6 +92,24 @@
 # Exit 0: all pass. Exit 1: one or more failures.
 # shellcheck disable=SC2016  # fixtures are literal command lines; their $ must not expand here
 set -u
+# BEGIN log-origin-probe arguments
+# No arguments still run every original security case. Only the explicit probe is compact.
+case "$#" in
+  0) LOG_ORIGIN_PROBE_ONLY=0 ;;
+  1)
+    if [[ "$1" == "--log-origin-probe" ]]; then
+      LOG_ORIGIN_PROBE_ONLY=1
+    else
+      printf '%s\n' 'Usage: pre-tool-guard-test.sh [--log-origin-probe]' >&2
+      exit 2
+    fi
+    ;;
+  *)
+    printf '%s\n' 'Usage: pre-tool-guard-test.sh [--log-origin-probe]' >&2
+    exit 2
+    ;;
+esac
+# END log-origin-probe arguments
 # X-5: keep this battery's gate records out of the live .agent/logs sink (caller-set seam wins)
 if [[ -z "${AGENT_GATE_SINK_DIR:-}" ]]; then
   AGENT_GATE_SINK_DIR="$(mktemp -d)" || exit 1   # an empty override would fall back to the live sink
@@ -138,6 +156,17 @@ run_case() {
   fi
 }
 
+# BEGIN log-origin-probe case
+if [[ "$LOG_ORIGIN_PROBE_ONLY" -eq 1 ]]; then
+  echo "=== Compact log-origin probe (full security battery not run) ==="
+  run_case "log-origin-probe-secrets" 'cat secrets/probe.env' deny
+  echo "=== Probe Results: $PASS passed, $FAIL failed ==="
+  if [[ "$FAIL" -ne 0 ]]; then
+    exit 1
+  fi
+  exit 0
+fi
+# END log-origin-probe case
 # run_case_timed <name> <command-string> <expect: deny|allow> [VAR=value ...]
 # run_case with a wall-clock limit: the hook runs in its own process group and is killed after
 # 20 s, so pathological input has to end in a decision (a timeout is a failure, never a hang).

@@ -2,7 +2,7 @@
   "agent-harness": {
     "PreToolUse": [
       {
-        "matcher": "run_command|send_command_input|write_to_file|replace_file_content|multi_replace_file_content",
+        "matcher": "run_command|send_command_input|manage_task|write_to_file|replace_file_content|multi_replace_file_content",
         "hooks": [
           {
             "type": "command",

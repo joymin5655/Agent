@@ -421,7 +421,8 @@ installs a plugin folder (`plugin.json` plus `hooks.json` pointing at
 `adapters/antigravity/adapter.sh`); it never touches `~/.gemini/config/hooks.json` or agy's
 `settings.json`. Enforced: `PreToolUse` on `run_command` (as `Bash`), `write_to_file` and
 `replace_file_content` and `multi_replace_file_content` (as `Write`/`Edit`), plus
-`send_command_input` (text typed into a live shell, as `Bash`), runs the same core guards as
+`manage_task` with `Action: "send_input"` and legacy `send_command_input` (shell input, as
+`Bash`), runs the same core guards as
 the Codex chain, plus `PostToolUse` observers (their output is discarded) and a `Stop` gate with
 a loop guard. A guard failure, a timeout or an unverified argument shape is a deny. A pass-through
 is `{"decision":"ask"}` because agy treats `{}` as a deny and a hook `allow` was not observed to
@@ -430,7 +431,12 @@ on top. A core-hook `ask` is emitted as `force_ask`, because plain `ask` respect
 `permissions.allow` rules and Always-Allow cache and could satisfy a guard that demanded a human;
 that comes from agy's bundled docs and no live probe combined a hook `ask` with an allow rule.
 Review-worker runs (`AGENT_ANTIGRAVITY_WORKER=1`) deny every matched tool call, and the worker
-also carries a workspace deny plugin. Not covered: no `SessionStart`, `UserPromptSubmit` or
+also carries a workspace deny plugin. Effective cwd uses explicit tool `Cwd`, then common
+envelope `cwd`, then a sole legacy workspace root. Invalid higher-priority values, multi-root
+ambiguity and disappearing directories never fall back to the plugin process cwd. Non-input task
+actions retain host permission handling; malformed action/input denies. Input inspection cannot
+verify a live process history or cwd. Google now documents `SessionStart`; the adapter has no
+startup continuity wiring. Not covered: no `SessionStart`, `UserPromptSubmit` or
 `SessionEnd` equivalent is wired; `view_file`, MCP and browser tools are not matched; the
 interactive `ask`/`force_ask` UX (and headless `force_ask`), hook denial under
 `--dangerously-skip-permissions`, and real-agy loading of the global plugin folder were not

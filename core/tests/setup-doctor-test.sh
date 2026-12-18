@@ -398,7 +398,7 @@ CXS_FIX="$(safe_mktemp_d)" || { echo "FAIL: mktemp -d failed (codex skills fixtu
 track_fixture "$CXS_FIX"
 printf '[features]\nhooks = true\n' > "$CXS_FIX/config.toml"
 OUT_K5="$(CODEX_CONFIG="$CXS_FIX/config.toml" CODEX_SKILLS_DIR="$CXS_FIX/skills" bash "$SETUP" --doctor 2>&1)"
-[[ "$OUT_K5" == *"[WARN"*"codex skills — "*"harness skills not linked"*"run setup.sh --codex"* ]]
+[[ "$OUT_K5" == *"[WARN"*"codex skills — "*"harness skills unavailable"*"owning installer"* ]]
 check "codex-skills-unlinked-warn" $?
 mkdir -p "$CXS_FIX/skills"
 for sk in "$FW_ROOT"/skills/*/ "$FW_ROOT"/extras/skills/*/; do ln -sfn "${sk%/}" "$CXS_FIX/skills/$(basename "$sk")"; done
@@ -923,7 +923,7 @@ gs_doc() { # $1 = extra env assignments are passed as args; runs doctor with a c
   # cwd outside any checkout: doctor also scans <repo>/.claude/settings*.json, which a
   # developer checkout may carry untracked; CODEX_CONFIG/GEMINI_SETTINGS/CLAUDE_CONFIG_DIR
   # would redirect the scanned files away from the isolated HOME
-  (cd "$GS_HOME" && env -u AGENT_GATE_SINK_DIR -u AGENT_GATE_SINK_TEST_RUN -u CODEX_CONFIG \
+  (cd "$GS_HOME" && env -u AGENT_GATE_SINK_DIR -u AGENT_GATE_SINK_TEST_RUN -u CODEX_CONFIG -u CODEX_HOME \
     -u GEMINI_SETTINGS -u CLAUDE_CONFIG_DIR HOME="$GS_HOME" "$@" bash "$SETUP" --doctor 2>&1)
 }
 # none -> PASS, no warning

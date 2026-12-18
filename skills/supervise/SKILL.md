@@ -48,9 +48,9 @@ edit wave dispatched without cleared permissions doesn't fail loudly, it
 silently loses its Edit/Write calls and reports garbage. Before dispatching
 an execution (file-editing) wave, confirm at least one of:
 
-1. The plan-approval flag exists — `[[ -f /tmp/agent-plan-approved ]]`
-   (written on ExitPlanMode approval; wiped at every SessionStart), which
-   arms the `plan-scope-allow` gate above, **or**
+1. `plan_approval.approved()` confirms the exact dispatching session's owned
+   approval (written by `plan-gate.py` on actual ExitPlanMode approval), which
+   arms `plan-scope-allow`. A global file-existence check is insufficient, **or**
 2. The project's `.claude/settings.local.json` carries `Edit`/`Write`/
    `MultiEdit` in `permissions.allow` (project-layer rules are the reliable
    layer — subagents do not dependably inherit user-level allows).

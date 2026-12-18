@@ -42,8 +42,10 @@ FRAMEWORK_ROOT="$(cd "$ADAPTER_DIR/../.." && pwd)"
 HOOK_PATH="$FRAMEWORK_ROOT/core/hooks/$HOOK_NAME"
 
 if [[ ! -x "$HOOK_PATH" ]]; then
-    # silent pass-through if hook missing — never block Claude Code on infra glitch
-    exit 0
+    # Enforcing PreToolUse registrations use native onFailure:block (>=2.1.295).
+    # Observers keep the default non-blocking error behavior; do not emit a deny here.
+    printf '[agent/claude-code] hook %s is missing or not executable; check the installed harness.\n' "$HOOK_NAME" >&2
+    exit 1
 fi
 
 # Exec the hook. Stdin/stdout/stderr inherited. Exit code propagated.

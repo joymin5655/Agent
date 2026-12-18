@@ -2,7 +2,7 @@
 # plan-gate-test.sh — verify core/hooks/plan-gate.py (P1-3 — this hook had no test).
 #
 # plan-gate.py is a PostToolUse hook: on ExitPlanMode, or a plan-class Agent/Task
-# dispatch, it writes the approval flag that spec-gate.py later reads. Every case
+# dispatch, it writes exact-session approval that spec-gate.py later reads. Every case
 # points AGENT_PLAN_FLAG at a throwaway file so the live session flag is untouched.
 #
 # Covers:
@@ -41,10 +41,11 @@ run_case() {
   local name="$1" event="$2" expect="$3"
   local flag="$TMP_DIR/flag-$name"
   rm -f "$flag"
+  event="$(printf '%s' "$event" | python3 -c 'import json,sys; d=json.load(sys.stdin); d.setdefault("session_id", "case-session"); print(json.dumps(d))')"
   printf '%s' "$event" | AGENT_PLAN_FLAG="$flag" python3 "$HOOK" >/dev/null 2>&1
   local rc=$?
   local got="absent"
-  [[ -f "$flag" ]] && got="written"
+  [[ -f "$flag.approved.d/case-session" ]] && got="written"
   if [[ $rc -eq 0 && "$got" == "$expect" ]]; then
     echo "  ok   [$name] ($got)"; PASS=$((PASS + 1))
   else
@@ -129,25 +130,25 @@ FLAG_S="$TMP_DIR/flag-sess"
 rm -rf "$FLAG_S" "$FLAG_S.withheld" "$FLAG_S.withheld.d"
 plan_event_sid sessA "$OK_PLAN" | AGENT_PLAN_FLAG="$FLAG_S" python3 "$HOOK" >/dev/null
 OUT_B="$(plan_event_sid sessB "$MEM_ONLY" | AGENT_PLAN_FLAG="$FLAG_S" python3 "$HOOK")"
-[[ -f "$FLAG_S" && "$OUT_B" == *"another session"* ]]
+[[ -f "$FLAG_S.approved.d/sessA" && "$OUT_B" == *"This session's approval flag is not set"* ]]
 check "w8-other-session-flag-preserved-and-honest-notice" $?
 plan_event_sid sessA "$MEM_ONLY" | AGENT_PLAN_FLAG="$FLAG_S" python3 "$HOOK" >/dev/null
-[[ ! -f "$FLAG_S" ]]
+[[ ! -f "$FLAG_S.approved.d/sessA" ]]
 check "w8-own-session-flag-cleared" $?
 
 # Agent path stays shut for the withholding session, open for others, reopened by a good plan
 agent_ev() { printf '{"event":"PostToolUse","session_id":"%s","tool_name":"Agent","tool_input":{"subagent_type":"Plan"}}' "$1"; }
 agent_ev sessA | AGENT_PLAN_FLAG="$FLAG_S" python3 "$HOOK" >/dev/null
-[[ ! -f "$FLAG_S" ]]
+[[ ! -f "$FLAG_S.approved.d/sessA" ]]
 check "w8-agent-path-blocked-same-session" $?
 agent_ev sessC | AGENT_PLAN_FLAG="$FLAG_S" python3 "$HOOK" >/dev/null
-[[ -f "$FLAG_S" ]]
+[[ -f "$FLAG_S.approved.d/sessC" ]]
 check "w8-agent-path-open-other-session" $?
-rm -f "$FLAG_S"
+rm -f "$FLAG_S.approved.d/sessA"
 plan_event_sid sessA "$OK_PLAN" | AGENT_PLAN_FLAG="$FLAG_S" python3 "$HOOK" >/dev/null
-rm -f "$FLAG_S"
+rm -f "$FLAG_S.approved.d/sessA"
 agent_ev sessA | AGENT_PLAN_FLAG="$FLAG_S" python3 "$HOOK" >/dev/null
-[[ -f "$FLAG_S" ]]
+[[ -f "$FLAG_S.approved.d/sessA" ]]
 check "w8-agent-path-reopened-after-good-plan" $?
 
 # --- AG10: per-session withheld markers (<flag>.withheld.d/<sid>) ---
@@ -159,7 +160,7 @@ plan_event_sid wsB "$MEM_ONLY" | hook_w >/dev/null
 [[ -f "$FLAG_W.withheld.d/wsA" && -f "$FLAG_W.withheld.d/wsB" && ! -e "$FLAG_W.withheld" ]]
 check "ag10-two-sessions-two-markers" $?
 agent_ev wsA | hook_w >/dev/null
-[[ ! -f "$FLAG_W" ]]
+[[ ! -f "$FLAG_W.approved.d/wsA" ]]
 check "ag10-A-agent-path-blocked-after-B-withheld" $?
 # B passes a good plan: only B's marker goes; A stays shut
 plan_event_sid wsB "$OK_PLAN" | hook_w >/dev/null
@@ -167,10 +168,10 @@ plan_event_sid wsB "$OK_PLAN" | hook_w >/dev/null
 check "ag10-clear-B-keeps-A-marker" $?
 rm -f "$FLAG_W"
 agent_ev wsA | hook_w >/dev/null
-[[ ! -f "$FLAG_W" ]]
+[[ ! -f "$FLAG_W.approved.d/wsA" ]]
 check "ag10-A-still-blocked-after-B-cleared" $?
 agent_ev wsB | hook_w >/dev/null
-[[ -f "$FLAG_W" ]]
+[[ -f "$FLAG_W.approved.d/wsB" ]]
 check "ag10-B-agent-path-open-after-clear" $?
 
 # unsafe session ids: no path escape, legacy single marker + notice, still blocks
@@ -193,10 +194,10 @@ done
 rm -rf "$FLAG_W" "$FLAG_W.withheld" "$FLAG_W.withheld.d"
 printf 'oldA' > "$FLAG_W.withheld"
 agent_ev oldA | hook_w >/dev/null
-[[ ! -f "$FLAG_W" ]]
+[[ ! -f "$FLAG_W.approved.d/oldA" ]]
 check "ag10-legacy-marker-blocks-its-session" $?
 agent_ev oldC | hook_w >/dev/null
-[[ -f "$FLAG_W" ]]
+[[ -f "$FLAG_W.approved.d/oldC" ]]
 check "ag10-legacy-marker-ignores-other-session" $?
 rm -f "$FLAG_W"
 plan_event_sid newB "$MEM_ONLY" | hook_w >/dev/null
@@ -209,7 +210,7 @@ sys.exit(0 if pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip() == "
 PY
 check "ag10-old-hook-fixture-still-reads-legacy" $?
 agent_ev oldA | hook_w >/dev/null
-[[ ! -f "$FLAG_W" ]]
+[[ ! -f "$FLAG_W.approved.d/oldA" ]]
 check "ag10-migrated-session-still-blocked" $?
 printf 'oldD' > "$FLAG_W.withheld"
 plan_event_sid oldD "$OK_PLAN" | hook_w >/dev/null
@@ -225,7 +226,7 @@ try:
     st=os.stat(sys.argv[1]);print(st.st_size,st.st_mtime_ns)
 except OSError:
     print("none")' "$1"; }
-reset_w() { chmod -R u+rwx "$FLAG_W.withheld.d" 2>/dev/null; rm -rf "$FLAG_W" "$FLAG_W.withheld" "$FLAG_W.withheld.d" "$FLAG_W".withheld.claim.* "$TMP_DIR/victim" "$TMP_DIR/victim2"; }
+reset_w() { chmod -R u+rwx "$FLAG_W.withheld.d" 2>/dev/null; rm -rf "$FLAG_W" "$FLAG_W.approved.d" "$FLAG_W.withheld" "$FLAG_W.withheld.d" "$FLAG_W".withheld.claim.* "$TMP_DIR/victim" "$TMP_DIR/victim2"; }
 DAY=86400
 
 # stale pruning: 7d TTL, an idle-for-25h session keeps its marker
@@ -241,7 +242,7 @@ check "ag10-ttl-7d-prunes-8d-keeps-25h" $?
 [[ "$OUT_P" == *"Pruned 1 withheld marker"* ]]
 check "ag10-prune-emits-notice" $?
 agent_ev idle25h | hook_w >/dev/null
-[[ ! -f "$FLAG_W" ]]
+[[ ! -f "$FLAG_W.approved.d/idle25h" ]]
 check "ag10-25h-idle-session-still-blocked" $?
 
 # any plan-gate event for the session refreshes its mtime (keep-alive)
@@ -278,7 +279,7 @@ check "ag10-symlink-dir-target-untouched" $?
    && "$(cat "$FLAG_W.withheld")" == "symS" ]]
 check "ag10-symlink-dir-notice-and-legacy-fallback" $?
 agent_ev symS | hook_w >/dev/null
-[[ ! -f "$FLAG_W" ]]
+[[ ! -f "$FLAG_W.approved.d/symS" ]]
 check "ag10-symlink-dir-session-still-blocked" $?
 
 # marker dir is a regular file / world-writable / foreign-owned / read-only
@@ -300,7 +301,7 @@ for kind in file wwrite foreign ro; do
   [[ ! -e "$FLAG_W.withheld.d/kindS" ]]
   check "ag10-dir-$kind-no-marker-inside" $?
   agent_ev kindS | hook_w >/dev/null
-  [[ ! -f "$FLAG_W" ]]
+  [[ ! -f "$FLAG_W.approved.d/kindS" ]]
   check "ag10-dir-$kind-session-still-blocked" $?
 done
 
@@ -314,7 +315,7 @@ OUT_S="$(plan_event_sid linkSid "$MEM_ONLY" | hook_w)"
 [[ "$(fingerprint "$TMP_DIR/victim/target")" == "$FP_T" && "$OUT_S" == *"write failed"* ]]
 check "ag10-planted-sid-symlink-not-followed-notice" $?
 agent_ev linkSid | hook_w >/dev/null
-[[ ! -f "$FLAG_W" ]]
+[[ ! -f "$FLAG_W.approved.d/linkSid" ]]
 check "ag10-planted-sid-symlink-session-blocked-via-legacy" $?
 
 # write failure everywhere: reported as not recorded, never as success
@@ -376,6 +377,7 @@ cat > "$TMP_DIR/unit.py" <<'PY'
 import contextlib, fnmatch, glob, importlib.util, io, os, pathlib, stat, sys
 
 hook, tmp = sys.argv[1], pathlib.Path(sys.argv[2])
+sys.path.insert(0, str(pathlib.Path(hook).parent))
 n = 0
 
 
@@ -602,6 +604,8 @@ report("withhold-unexpected-exception-notice", "not recorded" in buf.getvalue())
 mod, flag = load("flag-hl")
 victim = tmp / "unit-flag-hl-victim"
 victim.write_text("precious")
+flag = mod.plan_approval.approval_path("sidF", mod.PLAN_FLAG)
+flag.parent.mkdir(mode=0o700)
 os.link(victim, flag)
 mod.write_flag("sidF")
 report("flag-hardlink-victim-not-truncated", victim.read_text() == "precious")
@@ -609,18 +613,24 @@ report("flag-hardlink-victim-not-truncated", victim.read_text() == "precious")
 mod, flag = load("flag-sym")
 victim = tmp / "unit-flag-sym-victim"
 victim.write_text("precious")
+flag = mod.plan_approval.approval_path("sidF", mod.PLAN_FLAG)
+flag.parent.mkdir(mode=0o700)
 os.symlink(victim, flag)
 mod.write_flag("sidF")
 report("flag-symlink-not-followed", victim.read_text() == "precious" and flag.is_symlink())
 
 mod, flag = load("flag-ok")
 mod.write_flag("sidF")
-first = flag.read_text()
+first_path = mod.plan_approval.approval_path("sidF", flag)
+first = first_path.read_text()
 mod.write_flag("sidLongerSession")
-report("flag-normal-write-and-overwrite",
+other_path = mod.plan_approval.approval_path("sidLongerSession", flag)
+report("flag-normal-write-preserves-peer-approval",
        first.startswith("approved at ") and first.endswith("session=sidF")
-       and flag.read_text().endswith("session=sidLongerSession")
-       and flag.read_text().count("approved at") == 1 and mod.flag_session(flag) == "sidLongerSession")
+       and first_path.read_text() == first
+       and other_path.read_text().endswith("session=sidLongerSession")
+       and other_path.read_text().count("approved at") == 1
+       and mod.flag_session(other_path) == "sidLongerSession")
 # AG15 N1: restore without link uses exclusive create; losing the race preserves per-session
 mod, flag = load("excl")
 slot(flag).write_text("ownerX")
@@ -733,6 +743,7 @@ def short_write(fd, data):
 
 
 mod, flag = load("short")
+flag = mod.plan_approval.approval_path("sidShort", flag)
 undo = patched(os, "write", short_write)
 try:
     mod.write_flag("sidShort")
@@ -750,6 +761,7 @@ finally:
 report("ag16-short-write-marker-completed", wrote is True and slot(flag).read_text() == "ownerXYZ")
 
 mod, flag = load("zero-write")
+flag = mod.plan_approval.approval_path("sidZero", flag)
 undo = patched(os, "write", lambda fd, data: 0)
 try:
     mod.write_flag("sidZero")
@@ -758,7 +770,9 @@ finally:
 report("ag16-zero-write-flag-removed", not flag.exists())
 
 mod, flag = load("flagfail-own")
-flag.write_text("approved at old session=old")
+flag = mod.plan_approval.approval_path("sidNew", flag)
+flag.parent.mkdir(mode=0o700)
+flag.write_text("approved at 2026-01-01T00:00:00 session=sidNew")
 undo = patched(os, "write", fail_write)
 try:
     mod.write_flag("sidNew")
@@ -767,6 +781,7 @@ finally:
 report("ag16-write-fail-own-flag-removed", not flag.exists())
 
 mod, flag = load("flagfail-newer")
+flag = mod.plan_approval.approval_path("sidNew", flag)
 undo = patched(os, "write", replace_then_fail(str(flag)))
 try:
     mod.write_flag("sidNew")
@@ -844,7 +859,7 @@ mkfifo "$FLAG_W"
 OUT_F="$(plan_event_sid fifoS "$MEM_ONLY" | AGENT_PLAN_FLAG="$FLAG_W" python3 -c 'import subprocess, sys
 subprocess.run([sys.executable, sys.argv[1]], stdin=sys.stdin, timeout=10)' "$HOOK" 2>/dev/null)"
 RC_F=$?
-[[ $RC_F -eq 0 && "$OUT_F" == *"Could not clear the approval flag"* ]]
+[[ $RC_F -eq 0 && "$OUT_F" == *"This session's approval flag is not set"* ]]
 check "ag16-fifo-flag-withhold-does-not-block" $?
 rm -f "$FLAG_W"
 
@@ -855,9 +870,9 @@ OUT_E="$(printf '%s' '{"event":"PostToolUse","tool_name":"ExitPlanMode","tool_in
 check "ag10-empty-sid-notice" $?
 reset_w
 
-# flag content carries session id; consumers only test existence
+# Approval content and namespace carry the exact session id.
 plan_event_sid sessZ "$OK_PLAN" | AGENT_PLAN_FLAG="$FLAG_S" python3 "$HOOK" >/dev/null
-grep -q "session=sessZ" "$FLAG_S"
+grep -q "session=sessZ" "$FLAG_S.approved.d/sessZ"
 check "w8-flag-records-session" $?
 
 echo

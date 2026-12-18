@@ -2,9 +2,9 @@
 """spec-gate PreToolUse hook — planning-discipline enforcement.
 
 Gates substantive implementation edits when no plan has been approved this
-session. The plan-approval flag is WRITTEN by plan-gate.py (on ExitPlanMode or a
-plan-class Agent dispatch) and CLEARED at SessionStart/Stop — a fresh session is
-unapproved. This hook is the CONSUMER of that flag: it turns "plan first" from a
+session. Exact-session approval is WRITTEN by plan-gate.py (on ExitPlanMode or a
+plan-class Agent dispatch). Startup/Stop preserve existing state; a new identity
+has no approval. This hook is the CONSUMER: it turns "plan first" from a
 prompt suggestion into a tool-boundary gate.
 
 Modes (AGENT_SPEC_GATE_MODE):
@@ -18,8 +18,8 @@ Configuration env vars:
   - AGENT_SPEC_GATE_SCOPE_REGEX   file path regex to enforce on
         (default: (src|app|pages|lib|server|components)/….(ts|tsx|js|jsx|py), case-insensitive)
 
-The plan-approval flag path is the shared, hardcoded /tmp/agent-plan-approved — the
-SAME constant written by plan-gate.py and cleared by session-init.py/session-close.sh.
+The approval base is the shared, hardcoded /tmp/agent-plan-approved. The common
+helper reads exact-session records and owner-tagged legacy approvals beneath it.
 It is deliberately NOT env-overridable: a per-consumer override would let the reader
 read one path while the writer wrote another, silently killing the ExitPlanMode escape.
 
@@ -30,7 +30,7 @@ Risk-area whitelist:
 Decision flow:
   1. Mode check
   2. Parse tool_input.file_path
-  3. Plan-approval flag present → allow (plan approved this session — the flag is the dedup)
+  3. Approval belongs to this exact event session → allow
   4. Risk-area whitelist (immediate allow if matched)
   5. Scope filter (only substantive impl code)
   6. Skip patterns (tests, types, config, json, css, md, index, .agent/ meta)
@@ -48,18 +48,19 @@ Exit always 0. Fail-open: any exception → exit 0, never block on error.
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
 
+import plan_approval
+
 MODE = os.environ.get("AGENT_SPEC_GATE_MODE", "dryrun")
 if MODE == "off":
     sys.exit(0)
 
-# The shared plan-approval flag — the SAME hardcoded path written by plan-gate.py
-# and cleared by session-init.py / session-close.sh. Not env-overridable on purpose:
+# The shared approval base — the SAME hardcoded base used by plan-gate.py.
+# Not env-overridable on purpose:
 # a per-consumer override would decouple this reader from the writer (approval would
 # write one path, the gate would read another). One path, one contract.
 PLAN_FLAG = "/tmp/agent-plan-approved"
@@ -172,15 +173,8 @@ def emit_ask(reason):
     sys.stdout.write(json.dumps(out))
 
 
-def plan_flag_approved():
-    """Approval = a regular file we own with a single link. lstat, so a symlink,
-    directory, FIFO, hard link or foreign-owned file planted in /tmp is not approval.
-    Same predicate in spec-gate.py and plan-scope-allow.py."""
-    try:
-        st = os.lstat(PLAN_FLAG)
-    except OSError:
-        return False
-    return stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and st.st_nlink == 1
+def plan_flag_approved(session=""):
+    return plan_approval.approved(session, PLAN_FLAG)
 
 
 def main():
@@ -193,8 +187,8 @@ def main():
     if not file_path:
         sys.exit(0)
 
-    # Plan approved this session → all edits allowed (the flag is the dedup).
-    if plan_flag_approved():
+    # Only this exact session's approval permits the planning escape.
+    if plan_flag_approved(plan_approval.event_session(data)):
         sys.exit(0)
 
     root = repo_root()

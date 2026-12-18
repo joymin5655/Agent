@@ -9,7 +9,9 @@
 # only costs shard balance, never correctness (every check still runs in exactly one shard).
 call-worker-test.sh 640
 pre-tool-guard-test.sh 509
-log-origin-test.sh 278
+# Compact same-writer probe: 2.06s wall in a local macOS run, 2026-11-13.
+# Rounded up for shard planning; refresh from CI when its new timings are available.
+log-origin-test.sh 3
 risk-area-config-test.sh 71
 risk-area-wiring-test.sh 66
 oob-label-guard-test.sh 46

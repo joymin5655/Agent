@@ -53,9 +53,11 @@
 #     Model-economics mode (W-B). Reads .agent/logs/model-routing.jsonl (the
 #     same sink core/infra/manager-audit.sh's routing-waste/token-spend lanes
 #     read) and reports a verdict distribution (override / pinned_specialist /
-#     inherit_top) plus relative spend by tier, reusing manager-audit.sh's
+#     inherit_top) plus a relative workload proxy by tier, reusing manager-audit.sh's
 #     tier-multiplier weighting (LOW=0.15 MID=1 TOP=3.5, docs/model-routing.md
-#     midpoints — not prices). This is a global sweep (no --session/--since
+#     midpoints — not prices). Measured/estimated/missing usage is explicit, and
+#     lifecycle identities are separate from unjoinable routing-row counts.
+#     This is a global sweep (no --session/--since
 #     scoping — that's manager-audit's job for a single run). Missing log ->
 #     LOUD SKIP (stderr + skip:true/"SKIP" in the report), never a silent pass
 #     (same discipline as this repo's gitleaks-absent convention). --routing-log
@@ -552,7 +554,7 @@ if [[ "$MODEL_MODE" -eq 1 ]]; then
         exit 0
     fi
     python3 -I - "$ROUTING_LOG_PATH" "$MODEL_REGISTRY_PATH" "$JSON_MODE" <<'PY'
-import sys, os, re, json, collections
+import sys, os, re, json, collections, math
 
 routing_log, registry_path, json_mode_flag = sys.argv[1], sys.argv[2], sys.argv[3]
 json_mode = json_mode_flag == "1"
@@ -615,7 +617,12 @@ def main():
         if isinstance(v, bool):
             return None
         if isinstance(v, (int, float)):
-            return float(v)
+            try:
+                value = float(v)
+            except (OverflowError, ValueError):
+                return None
+            if math.isfinite(value) and value >= 0:
+                return value
         return None
 
     def build_record(rec):
@@ -646,6 +653,7 @@ def main():
             model = registry.get(subagent.split(":")[-1], "") or ""
         tier = "TOP" if verdict == "inherit_top" else tier_of(model)
         total_tokens_raw = rec.get("total_tokens")
+        token_source = "measured"
         if total_tokens_raw is not None:
             total_tokens = safe_num(total_tokens_raw)
             if total_tokens is None:
@@ -653,16 +661,18 @@ def main():
         else:
             prompt_chars_raw = rec.get("prompt_chars")
             if prompt_chars_raw is None:
-                prompt_chars = 0.0
+                total_tokens = None
+                token_source = "missing"
             else:
                 prompt_chars = safe_num(prompt_chars_raw)
                 if prompt_chars is None:
                     return None
-            total_tokens = prompt_chars / 4.0
-        rel_cost = total_tokens * MULT.get(tier, 1.0)
+                total_tokens = prompt_chars / 4.0
+                token_source = "estimated"
+        rel_cost = total_tokens * MULT.get(tier, 1.0) if total_tokens is not None else None
         return {
             "subagent_type": subagent, "verdict": verdict, "model": model,
-            "tier": tier, "rel_cost": rel_cost,
+            "tier": tier, "rel_cost": rel_cost, "token_source": token_source,
         }
 
     try:
@@ -673,6 +683,9 @@ def main():
 
     records = []
     skipped = 0
+    routing_events = 0
+    lifecycle_ids = set()
+    unidentified_lifecycle_rows = 0
     for line in raw_lines:
         line = line.strip()
         if not line:
@@ -690,6 +703,16 @@ def main():
         origin = rec.get("origin")
         if not (origin is None or origin == "session"):
             continue
+        routing_events += 1
+        # Lifecycle rows are additional observations of dispatches. They carry
+        # no usage and cannot be joined to tool rows without a shared agent id.
+        if rec.get("source") == "subagent_event" or rec.get("event") in ("SubagentStart", "SubagentStop"):
+            sid, aid = rec.get("session_id"), rec.get("agent_id")
+            if isinstance(sid, str) and sid and isinstance(aid, str) and aid:
+                lifecycle_ids.add((sid, aid))
+            else:
+                unidentified_lifecycle_rows += 1
+            continue
         built = build_record(rec)
         if built is None:
             skipped += 1
@@ -703,9 +726,12 @@ def main():
         for v, c in verdict_counts.most_common()
     ]
 
-    total_cost = sum(r["rel_cost"] for r in records)
+    coverage = collections.Counter(r["token_source"] for r in records)
+    usage_coverage = {name: coverage[name] for name in ("measured", "estimated", "missing")}
+    known_usage = [r for r in records if r["rel_cost"] is not None]
+    total_cost = sum(r["rel_cost"] for r in known_usage) if known_usage else None
     tier_spend = collections.Counter()
-    for r in records:
+    for r in known_usage:
         tier_spend[r["tier"]] += r["rel_cost"]
     tier_spend_dist = [
         {"tier": t, "rel_cost": round(tier_spend[t], 1),
@@ -713,7 +739,7 @@ def main():
         for t in ("LOW", "MID", "TOP") if t in tier_spend
     ]
 
-    top_spend = sorted(records, key=lambda r: -r["rel_cost"])[:3]
+    top_spend = sorted(known_usage, key=lambda r: -r["rel_cost"])[:3]
     top_spend_labels = [
         "{} [{}] rel_cost={}".format(r["subagent_type"], r["tier"], int(r["rel_cost"]))
         for r in top_spend
@@ -723,9 +749,18 @@ def main():
         "source": routing_log,
         "skip": False,
         "records": n,
+        "routing_events": routing_events,
+        "usage_coverage": usage_coverage,
+        "dispatch_counts": {
+            "identified_lifecycle": len(lifecycle_ids),
+            "unidentified_lifecycle_rows": unidentified_lifecycle_rows,
+            "routing_rows": n,
+            "joinable": False,
+            "caveat": "lifecycle identities and routing rows are not additive; no shared dispatch id",
+        },
         "skipped_malformed": skipped,
         "verdict_distribution": verdict_dist,
-        "total_rel_cost": round(total_cost, 1),
+        "total_rel_cost": round(total_cost, 1) if total_cost is not None else None,
         "tier_spend": tier_spend_dist,
         "top_spend_sources": top_spend_labels,
     }
@@ -736,6 +771,9 @@ def main():
         print("=== Model-Routing Digest — model-routing.jsonl ===")
         print("source: {}".format(routing_log))
         print("records: {} (skipped malformed: {})".format(n, skipped))
+        print("routing events: {} (includes lifecycle observations)".format(routing_events))
+        print("usage coverage: measured={measured} estimated={estimated} missing={missing}".format(**usage_coverage))
+        print("identified lifecycle dispatches: {}; routing rows: {} (not additive; no shared dispatch id)".format(len(lifecycle_ids), n))
         print()
         print("-- verdict distribution --")
         if not verdict_dist:
@@ -743,7 +781,7 @@ def main():
         for v in verdict_dist:
             print("  {}: {} ({}%)".format(sanitize_field(v["verdict"]), v["count"], v["pct"]))
         print()
-        print("-- relative spend by tier (tokens x tier multiplier, LOW=0.15 MID=1 TOP=3.5) --")
+        print("-- relative workload proxy, not currency (tokens x tier multiplier, LOW=0.15 MID=1 TOP=3.5) --")
         if not tier_spend_dist:
             print("  (none)")
         for t in tier_spend_dist:
@@ -758,7 +796,7 @@ def main():
             print("  {} [{}] rel_cost={}".format(
                 sanitize_field(r["subagent_type"]), r["tier"], int(r["rel_cost"])))
         print()
-        print("model-digest: {} record(s), total rel_cost={}".format(n, round(total_cost, 1)))
+        print("model-digest: {} record(s), total rel_cost={}".format(n, round(total_cost, 1) if total_cost is not None else "unavailable"))
 
 
 try:

@@ -73,8 +73,8 @@ assert list(d) == ["agent-harness"], list(d)
 s = d["agent-harness"]
 assert sorted(s) == ["PostToolUse", "PreToolUse", "Stop"], sorted(s)
 m = "run_command|write_to_file|replace_file_content|multi_replace_file_content"
-# PreToolUse also guards send_command_input (text typed into a live shell); PostToolUse observes only.
-matchers = {"PreToolUse": "run_command|send_command_input|write_to_file|replace_file_content|multi_replace_file_content",
+# PreToolUse also guards both task-input tools; PostToolUse observes only.
+matchers = {"PreToolUse": "run_command|send_command_input|manage_task|write_to_file|replace_file_content|multi_replace_file_content",
             "PostToolUse": m}
 adapter = os.path.join(root, "adapters/antigravity/adapter.sh")
 for ev in ("PreToolUse", "PostToolUse"):
