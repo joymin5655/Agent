@@ -17,14 +17,21 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
+import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from continuity_store import ContinuityError, ContinuityStore, process_liveness
 
 SCHEMA_VERSION = "1.0.0"
 TASK_STATES = ("pending", "in_progress", "blocked", "reviewing", "completed")
@@ -64,7 +71,7 @@ def _omc_tmux_sessions() -> list[str]:
         out = subprocess.run(
             ["tmux", "ls", "-F", "#{session_name}"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, timeout=2,
+            text=True, timeout=2, check=False,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return []
@@ -85,12 +92,10 @@ class SessionStore:
         self.lock_file = self.lock_dir / "active-sessions.json"
         self.feed_file = self.lock_dir / "work-feed.jsonl"
         self.archive_dir = self.lock_dir / "archive"
-        # .mutex.d is agent-session.sh's mkdir-mutex TOKEN: its existence IS the
-        # lock. Never create it here — doing so held the mutex for every caller
-        # until the 2s stale rule freed it (masked by the 10s acquire timeout).
+        # Keep the old path as a compatibility attribute, but never create or
+        # remove it: older processes may still hold the former mkdir mutex.
         self.mutex_dir = self.lock_dir / ".mutex.d"
-        self.lock_dir.mkdir(parents=True, exist_ok=True)
-        self.archive_dir.mkdir(parents=True, exist_ok=True)
+        self.transaction_lock = self.lock_dir / ".state.lock"
 
     # ---------- atomic JSON read/write ----------
 
@@ -98,17 +103,75 @@ class SessionStore:
         if not self.lock_file.exists():
             return {"sessions": [], "shared_resource_locks": {}}
         try:
-            return json.loads(self.lock_file.read_text())
-        except json.JSONDecodeError:
-            return {"sessions": [], "shared_resource_locks": {}}
+            data = json.loads(self.lock_file.read_text())
+        except json.JSONDecodeError as exc:
+            raise ValueError("invalid legacy session state; refusing to discard ownership") from exc
+        if (not isinstance(data, dict) or not isinstance(data.get("sessions"), list)
+                or not isinstance(data.get("shared_resource_locks"), dict)):
+            raise TypeError("invalid legacy session state collections")
+        return data
 
     def _write(self, data: dict[str, Any]) -> None:
-        tmp = self.lock_file.with_suffix(".json.tmp")
-        with tmp.open("w") as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX)
-            json.dump(data, f, indent=2)
-            f.write("\n")
-        os.replace(tmp, self.lock_file)
+        fd, tmp = tempfile.mkstemp(prefix=".active-sessions-", dir=self.lock_dir)
+        try:
+            with os.fdopen(fd, "w") as f:
+                os.fchmod(f.fileno(), 0o600)
+                json.dump(data, f, indent=2)
+                f.write("\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.lock_file)
+        finally:
+            try:
+                os.unlink(tmp)
+            except FileNotFoundError:
+                pass
+
+    @contextmanager
+    def transaction(self) -> Iterator[dict[str, Any]]:
+        """Both the shell facade and Python API use this stable lock inode."""
+        self.lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(
+            self.transaction_lock,
+            os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+            0o600,
+        )
+        with os.fdopen(fd, "r+") as lock:
+            if not stat.S_ISREG(os.fstat(lock.fileno()).st_mode):
+                raise ValueError("legacy transaction lock is not a regular file")
+            os.fchmod(lock.fileno(), 0o600)
+            timeout = float(os.environ.get("AGENT_SESSION_MUTEX_TIMEOUT", "10"))
+            deadline = time.monotonic() + max(0, timeout)
+            while True:
+                try:
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("legacy session transaction lock timed out") from None
+                    time.sleep(0.02)
+            data = self._read()
+            yield data
+            self._write(data)
+
+    def ensure(self) -> None:
+        with self.transaction():
+            pass
+
+    def jq_update(self, args: list[str]) -> None:
+        """Apply the existing shell filter inside the same transaction as Python."""
+        with self.transaction() as data:
+            result = subprocess.run(
+                ["jq", *args], input=json.dumps(data), capture_output=True,
+                text=True, check=False,
+            )
+            if result.returncode != 0:
+                raise ValueError("legacy session JSON transformation failed")
+            updated = json.loads(result.stdout)
+            if not isinstance(updated, dict):
+                raise TypeError("legacy session transformation must return one object")
+            data.clear()
+            data.update(updated)
 
     # ---------- session entry API ----------
 
@@ -119,29 +182,29 @@ class SessionStore:
         return None
 
     def list_active(self) -> list[dict[str, Any]]:
-        """Return active session entries with worktree-existence filter applied
-        on read. Read-only — does not mutate the lock file."""
-        return [
-            s for s in self._read().get("sessions", [])
-            if Path(s.get("worktree", "")).is_dir()
-        ]
+        """Preserve live or unverifiable owners even if their checkout is absent."""
+        sessions = []
+        for session in self._read().get("sessions", []):
+            liveness = process_liveness(session.get("pid"), session.get("proc_start") or session.get("procStart"))
+            if liveness != "dead":
+                sessions.append({**session, "liveness": liveness})
+        return sessions
 
     def gc(self) -> int:
-        """Drop session entries whose worktree directory no longer exists.
-        Returns the number of entries removed.
-
-        Note: PID-dead and heartbeat-stale checks are still performed by
-        agent-session.sh::cmd_gc (jq-based, fast). This Python-side gc is
-        the worktree-existence layer. The two are complementary — callers
-        should run both for full cleanup."""
-        data = self._read()
-        before = data.get("sessions", [])
-        kept = [s for s in before if Path(s.get("worktree", "")).is_dir()]
-        removed = len(before) - len(kept)
-        if removed > 0:
+        """Drop only owners whose process is demonstrably gone or reused."""
+        with self.transaction() as data:
+            before = data.get("sessions", [])
+            # Freshness and an absent checkout do not prove process termination.
+            kept = [s for s in before if process_liveness(
+                s.get("pid"), s.get("proc_start") or s.get("procStart"),
+            ) != "dead"]
+            removed_ids = {s.get("session_id") for s in before if s not in kept}
             data["sessions"] = kept
-            self._write(data)
-        return removed
+            data["shared_resource_locks"] = {
+                key: claim for key, claim in data.get("shared_resource_locks", {}).items()
+                if (claim.get("owner") or claim.get("session_id")) not in removed_ids
+            }
+            return len(before) - len(kept)
 
     def update_session(self, session_id: str, patch: dict[str, Any]) -> bool:
         """Patch one session entry. Optional Tier 2 fields:
@@ -150,31 +213,155 @@ class SessionStore:
         Returns True if matched and updated."""
         if "task_state" in patch and patch["task_state"] not in TASK_STATES:
             raise ValueError(f"invalid task_state: {patch['task_state']!r}")
-        data = self._read()
-        for s in data.get("sessions", []):
-            if s.get("session_id") == session_id:
-                s.update(patch)
-                s["last_updated_at"] = _now_iso()
-                self._write(data)
-                return True
-        return False
+        with self.transaction() as data:
+            for s in data.get("sessions", []):
+                if s.get("session_id") == session_id:
+                    s.update(patch)
+                    s["last_updated_at"] = _now_iso()
+                    return True
+            return False
 
     # ---------- resource mutex API ----------
 
-    def claim_resource(self, name: str, owner: str) -> bool:
-        data = self._read()
-        locks = data.setdefault("shared_resource_locks", {})
-        existing = locks.get(name)
-        if existing and existing.get("owner") and existing["owner"] != owner:
-            return False
-        locks[name] = {"owner": owner, "claimed_at": _now_iso()}
-        self._write(data)
-        return True
+    def _bridge(self) -> ContinuityStore | None:
+        configured = os.environ.get("CONTINUITY_CONFIG")
+        config_file = Path(configured).expanduser() if configured else Path.home() / ".config/agent-continuity/config.json"
+        if not config_file.exists():
+            if configured:
+                raise ValueError("explicit continuity configuration is missing")
+            return None
+        config = json.loads(config_file.read_text())
+        managed = [Path(p).expanduser().resolve() for p in config.get("managed_roots", [])]
+        root = self.root.resolve()
+        if not any(root == boundary or boundary in root.parents for boundary in managed):
+            return None
+        if not config.get("state_dir"):
+            raise ValueError("managed continuity configuration lacks state_dir")
+        return ContinuityStore(config["state_dir"])
 
-    def release_resource(self, name: str) -> None:
-        data = self._read()
-        data.get("shared_resource_locks", {}).pop(name, None)
-        self._write(data)
+    def _bridge_instance(
+        self, bridge: ContinuityStore, state: dict[str, Any], owner: str,
+        *, create: bool, runtime: str | None = None, explicit: bool = True,
+    ) -> dict[str, Any] | None:
+        runtime = runtime or os.environ.get("AGENT") or "legacy"
+        runtime = {"claude-code": "claude"}.get(runtime, runtime)
+        supplied = os.environ.get("CONTINUITY_INSTANCE_ID") if explicit else None
+        if supplied:
+            instance = bridge.require_instance(state, supplied)
+            if (instance["native_id"] != owner or instance["runtime"] != runtime
+                    or instance["project_root"] != str(self.root.resolve())):
+                raise ContinuityError("legacy actor does not match the supplied continuity instance")
+            return instance
+        matches = [s for s in state["instances"].values()
+                   if s.get("native_id") == owner and s.get("runtime") == runtime
+                   and s.get("project_root") == str(self.root.resolve())
+                   and s.get("state") == "active"]
+        if len(matches) > 1:
+            raise ContinuityError("ambiguous legacy actor; supply CONTINUITY_INSTANCE_ID")
+        if matches:
+            return bridge.require_instance(state, matches[0]["instance_id"])
+        if not create:
+            return None
+        return bridge.register_in_transaction(state, runtime, owner, self.root, project_root=self.root)
+
+    def _legacy_import_key(self, resource: str) -> str:
+        return hashlib.sha256(json.dumps([str(self.root.resolve()), resource]).encode()).hexdigest()
+
+    @staticmethod
+    def _legacy_fingerprint(claim: dict[str, Any]) -> str:
+        return hashlib.sha256(json.dumps(claim, sort_keys=True).encode()).hexdigest()
+
+    def _import_resources(self, bridge: ContinuityStore, state: dict[str, Any]) -> None:
+        legacy = self._read()
+        imports = state.setdefault("legacy_imports", {})
+        sessions = {s.get("session_id"): s for s in legacy.get("sessions", [])}
+        for resource, claim in legacy.get("shared_resource_locks", {}).items():
+            marker = self._legacy_import_key(resource)
+            fingerprint = self._legacy_fingerprint(claim)
+            if imports.get(marker, {}).get("fingerprint") == fingerprint:
+                continue
+            owner = claim.get("owner") or claim.get("session_id")
+            if not owner:
+                raise ContinuityError("legacy resource has no verifiable owner")
+            runtime = sessions.get(owner, {}).get("agent") or "legacy"
+            instance = self._bridge_instance(bridge, state, owner, create=True,
+                                             runtime=runtime, explicit=False)
+            canonical = bridge.claim_in_transaction(state, instance["instance_id"], resource)
+            if claim.get("claimed_at"):
+                state["claims"][canonical["resource"]]["claimed_at"] = claim["claimed_at"]
+            imports[marker] = {"fingerprint": fingerprint, "owner": owner}
+
+    def get_resource(self, name: str) -> dict[str, Any] | None:
+        """Read the shared authority without importing, refreshing, or writing."""
+        legacy = self._read().get("shared_resource_locks", {}).get(name)
+        bridge = self._bridge()
+        if bridge is None:
+            return legacy
+        state = bridge.read()
+        marker = state.get("legacy_imports", {}).get(self._legacy_import_key(name))
+        if legacy and marker and marker.get("fingerprint") == self._legacy_fingerprint(legacy):
+            legacy = None
+        key = name if name.startswith(("shared:", "checkout:")) else "shared:" + name
+        canonical = state["claims"].get(key)
+        if not canonical:
+            return legacy
+        instance = state["instances"].get(canonical.get("owner_instance_id"), {})
+        native = instance.get("native_id") or "unverified-owner-instance"
+        old_owner = (legacy.get("owner") or legacy.get("session_id")) if legacy else None
+        if old_owner and old_owner != native:
+            return {"owner": "unverified-conflicting-owners", "session_id": "unverified-conflicting-owners",
+                    "conflict": True, "claimed_at": canonical.get("claimed_at"),
+                    "canonical_owner": native, "legacy_owner": old_owner}
+        return {**canonical, "owner": native, "session_id": native,
+                "agent": instance.get("runtime", "unknown"), "source": "continuity"}
+
+    def claim_resource(self, name: str, owner: str) -> bool:
+        if not name or not owner:
+            raise ValueError("resource name and owner are required")
+        bridge = self._bridge()
+        if bridge is not None:
+            try:
+                with bridge.transaction() as state:
+                    self._import_resources(bridge, state)
+                    instance = self._bridge_instance(bridge, state, owner, create=True)
+                    bridge.claim_in_transaction(state, instance["instance_id"], name)
+                return True
+            except ContinuityError:
+                return False
+        with self.transaction() as data:
+            locks = data.setdefault("shared_resource_locks", {})
+            existing = locks.get(name)
+            held_by = (existing.get("owner") or existing.get("session_id")) if existing else None
+            if existing and held_by != owner:
+                return False
+            locks[name] = {"owner": owner, "session_id": owner, "claimed_at": _now_iso()}
+            return True
+
+    def release_resource(self, name: str, owner: str) -> bool:
+        if not name or not owner:
+            raise ValueError("resource name and expected owner are required")
+        bridge = self._bridge()
+        if bridge is not None:
+            try:
+                with bridge.transaction() as state:
+                    self._import_resources(bridge, state)
+                    instance = self._bridge_instance(bridge, state, owner, create=False)
+                    if instance is None:
+                        return False
+                    key = bridge.resource_key(instance, name)
+                    claim = state["claims"].get(key)
+                    if not claim or claim.get("owner_instance_id") != instance["instance_id"]:
+                        return False
+                    del state["claims"][key]
+                return True
+            except ContinuityError:
+                return False
+        with self.transaction() as data:
+            existing = data.get("shared_resource_locks", {}).get(name)
+            if not existing or (existing.get("owner") or existing.get("session_id")) != owner:
+                return False
+            del data["shared_resource_locks"][name]
+            return True
 
     # ---------- work feed (append-only jsonl) ----------
 
@@ -185,6 +372,7 @@ class SessionStore:
             raise ValueError(f"unknown event type: {event.get('event')!r} (expected {EVENT_TYPES})")
         if not event.get("session_id"):
             raise ValueError("session_id is required")
+        self.lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.archive_feed_if_due()
         record = {"schema_version": SCHEMA_VERSION, "ts": _now_iso(), **event}
         with self.feed_file.open("a") as f:
@@ -217,6 +405,7 @@ class SessionStore:
         if age_seconds < ROTATE_DAYS * 86400:
             return False
         archive_name = f"work-feed-{datetime.now(timezone.utc).strftime('%Y-%m')}.jsonl"
+        self.archive_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         archive_path = self.archive_dir / archive_name
         if archive_path.exists():
             with self.feed_file.open() as src, archive_path.open("a") as dst:
@@ -349,6 +538,17 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Tier 2 session store CLI")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    sub.add_parser("ensure")
+    sub.add_parser("snapshot")
+    p_json = sub.add_parser("update-json")
+    p_json.add_argument("jq_args", nargs=argparse.REMAINDER)
+    for name in ("claim", "release"):
+        p_resource = sub.add_parser(name)
+        p_resource.add_argument("resource")
+        p_resource.add_argument("--owner", required=True)
+    p_owner = sub.add_parser("resource-owner")
+    p_owner.add_argument("resource")
+
     p_dashboard = sub.add_parser("dashboard")
     p_dashboard.add_argument(
         "--format", choices=("summary", "json"), default="json",
@@ -378,6 +578,31 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     store = SessionStore()
 
+    if args.cmd == "snapshot":
+        _print_json(store._read())
+        return 0
+
+    if args.cmd == "ensure":
+        store.ensure()
+        return 0
+    if args.cmd == "update-json":
+        jq_args = args.jq_args[1:] if args.jq_args[:1] == ["--"] else args.jq_args
+        store.jq_update(jq_args)
+        return 0
+    if args.cmd == "claim":
+        ok = store.claim_resource(args.resource, args.owner)
+        if not ok:
+            print("resource is owned by another session", file=sys.stderr)
+        return 0 if ok else 1
+    if args.cmd == "resource-owner":
+        _print_json(store.get_resource(args.resource))
+        return 0
+    if args.cmd == "release":
+        ok = store.release_resource(args.resource, args.owner)
+        if not ok:
+            print("resource is not held by the expected owner", file=sys.stderr)
+        return 0 if ok else 1
+
     if args.cmd == "dashboard":
         if args.format == "json":
             _print_json(store.dashboard())
@@ -386,7 +611,7 @@ def main(argv: list[str]) -> int:
         return 0
     if args.cmd == "gc":
         removed = store.gc()
-        print(f"gc: removed {removed} session(s) with missing worktree dir")
+        print(f"gc: removed {removed} session(s) with verified ended processes")
         return 0
     if args.cmd == "peek":
         _print_json(store.peek(args.session_id, n=args.n))

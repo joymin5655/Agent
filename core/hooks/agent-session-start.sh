@@ -29,7 +29,8 @@ resolve_canonical_root() {
 }
 
 ROOT="$(resolve_canonical_root)"
-SESSION_SH="$ROOT/core/infra/agent-session.sh"
+FRAMEWORK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+SESSION_SH="$FRAMEWORK_ROOT/core/infra/agent-session.sh"
 [[ -x "$SESSION_SH" ]] || exit 0
 
 "$SESSION_SH" register-cwd >/dev/null 2>&1 || true
@@ -38,11 +39,8 @@ SESSION_SH="$ROOT/core/infra/agent-session.sh"
 #   1. Prune git worktree admin entries for removed dirs
 #   2. Drop stale lock entries (heartbeat > 30min)
 #   3. Clean up worktrees whose branches are fully merged into origin/main
-git -C "$ROOT" worktree prune 2>/dev/null || true
 "$SESSION_SH" gc >/dev/null 2>&1 || true
-if [[ -x "$ROOT/core/infra/worktree-stale-cleanup.sh" ]]; then
-  "$ROOT/core/infra/worktree-stale-cleanup.sh" 2>/dev/null || true
-fi
+# Worktree pruning/removal is an explicit maintenance action, not startup work.
 
 # Reset per-session supervisor flag files (so leftover state doesn't leak across sessions)
 rm -f /tmp/agent-intent-feature \

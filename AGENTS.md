@@ -95,6 +95,13 @@ Key entry points:
 
 ## Multi-session coordination (when multiple AIs work in this repo)
 
+If the user has configured the optional cross-runtime `continuity` CLI, use its
+`status`, `tasks` and `search` queries before repeating work. Register the exact
+native session ID, claim your physical checkout before shell writes, checkpoint
+progress, and resolve only with evidence. Handoff changes ownership on acceptance;
+Stop alone does not complete a task. See [`docs/continuity.md`](docs/continuity.md).
+The existing commands below remain available as a compatibility interface.
+
 If you're working in this repo alongside another AI session:
 
 1. Run `bash core/infra/agent-session.sh start <your-task-slug>` at session start
