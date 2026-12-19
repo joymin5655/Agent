@@ -173,16 +173,17 @@ def _codex_entries(record: dict[str, Any], event_fallback: bool) -> list[dict[st
     return []
 
 
-def parse_transcript(path: str | Path, runtime: str, native_id: str) -> dict[str, Any]:
-    """Read complete JSONL records and verify the explicit native session ID."""
+PREFIX_CHECK_BYTES = 64 * 1024
+
+
+def _check_arguments(runtime: str, native_id: str) -> None:
     if runtime not in SUPPORTED_RUNTIMES:
         raise CaptureError("unsupported runtime")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}", native_id):
         raise CaptureError("invalid native identity")
-    try:
-        data = Path(path).expanduser().read_bytes()
-    except OSError as exc:
-        raise CaptureError("transcript unavailable") from exc
+
+
+def _complete_records(data: bytes) -> tuple[list[dict[str, Any]], int]:
     # An unfinished tail belongs to the next capture, including syntactically
     # valid JSON that the active producer has not yet terminated with a newline.
     end = data.rfind(b"\n") + 1
@@ -196,6 +197,44 @@ def parse_transcript(path: str | Path, runtime: str, native_id: str) -> dict[str
             raise CaptureError("invalid complete transcript record") from exc
         if isinstance(record, dict):
             records.append(record)
+    return records, end
+
+
+def _has_messages(records: list[dict[str, Any]]) -> bool:
+    """Native message items make the event-message fallback unnecessary for the whole source."""
+    return any(r.get("type") == "response_item" and isinstance(r.get("payload"), dict)
+               and r["payload"].get("type") == "message" for r in records)
+
+
+def _entries(records: list[dict[str, Any]], runtime: str, fallback: bool) -> list[dict[str, Any]]:
+    entries = []
+    seen = set()
+    for record in records:
+        parts = _claude_entries(record) if runtime == "claude" else _codex_entries(record, fallback)
+        for entry in parts:
+            if entry["key"] not in seen:
+                entries.append(entry)
+                seen.add(entry["key"])
+    return entries
+
+
+def _prefix_check(read: Callable[[int, int], bytes], offset: int) -> dict[str, str]:
+    """Hashes of the first and last bytes before `offset`: a cheap test that a captured prefix
+    was neither truncated nor replaced. A change confined to its middle is not detected."""
+    head = read(0, min(PREFIX_CHECK_BYTES, offset))
+    tail = read(max(0, offset - PREFIX_CHECK_BYTES), offset)
+    return {"head": hashlib.sha256(head).hexdigest(), "tail": hashlib.sha256(tail).hexdigest()}
+
+
+def parse_transcript(path: str | Path, runtime: str, native_id: str,
+                     previous_offset: int | None = None) -> dict[str, Any]:
+    """Read complete JSONL records and verify the explicit native session ID."""
+    _check_arguments(runtime, native_id)
+    try:
+        data = Path(path).expanduser().read_bytes()
+    except OSError as exc:
+        raise CaptureError("transcript unavailable") from exc
+    records, end = _complete_records(data)
     if runtime == "codex":
         meta = [r.get("payload", {}) for r in records if r.get("type") == "session_meta"]
         if not meta or any(not isinstance(m, dict) or m.get("id") != native_id for m in meta):
@@ -206,21 +245,70 @@ def parse_transcript(path: str | Path, runtime: str, native_id: str) -> dict[str
         if ids != {native_id}:
             raise CaptureError("transcript identity mismatch")
         metadata = next((r for r in records if r.get("timestamp")), {})
-    fallback = not any(r.get("type") == "response_item" and isinstance(r.get("payload"), dict)
-                       and r["payload"].get("type") == "message" for r in records)
-    entries = []
-    seen = set()
-    for record in records:
-        parts = _claude_entries(record) if runtime == "claude" else _codex_entries(record, fallback)
-        for entry in parts:
-            if entry["key"] not in seen:
-                entries.append(entry)
-                seen.add(entry["key"])
+    has_messages = _has_messages(records)
     stat = Path(path).expanduser().stat()
-    return {"entries": entries, "timestamp": metadata.get("timestamp"),
+
+    def read(start: int, stop: int) -> bytes:
+        return data[start:stop]
+    earlier = previous_offset if isinstance(previous_offset, int) and 0 < previous_offset <= end else None
+    return {"entries": _entries(records, runtime, not has_messages),
+            "timestamp": metadata.get("timestamp"),
             "source_session_id": metadata.get("session_id"), "offset": end,
             "source_bytes": len(data), "source_hash": hashlib.sha256(data[:end]).hexdigest(),
-            "source_inode": f"{stat.st_dev}:{stat.st_ino}"}
+            "source_inode": f"{stat.st_dev}:{stat.st_ino}", "has_messages": has_messages,
+            "prefix_check": _prefix_check(read, end),
+            "previous_prefix_check": _prefix_check(read, earlier) if earlier else None}
+
+
+def parse_transcript_since(path: str | Path, runtime: str, native_id: str,
+                           previous: dict[str, Any]) -> dict[str, Any] | None:
+    """Parse only the records after a previous capture's cursor.
+
+    None means a full read is required: no usable cursor, another path or file, a source
+    shorter than the cursor, or a changed head or tail before it. Identity is checked on the
+    new records; the earlier ones passed the same check when they were captured.
+    """
+    _check_arguments(runtime, native_id)
+    offset, check = previous.get("offset"), previous.get("prefix_check")
+    if (not isinstance(offset, int) or isinstance(offset, bool) or offset <= 0
+            or not isinstance(check, dict) or not isinstance(previous.get("has_messages"), bool)):
+        return None
+    source = Path(path).expanduser()
+    try:
+        resolved = str(source.resolve())
+        stream = source.open("rb")
+    except OSError as exc:
+        raise CaptureError("transcript unavailable") from exc
+    with stream:
+        info = os.fstat(stream.fileno())
+        if (resolved != previous.get("source") or info.st_size < offset
+                or f"{info.st_dev}:{info.st_ino}" != previous.get("source_inode")):
+            return None
+
+        def read(start: int, stop: int) -> bytes:
+            stream.seek(start)
+            return stream.read(stop - start)
+        if _prefix_check(read, offset) != check:
+            return None
+        stream.seek(offset)
+        chunk = stream.read()
+        records, end = _complete_records(chunk)
+        current = _prefix_check(read, offset + end) if end else check
+    if runtime == "codex":
+        if any(r.get("type") == "session_meta" and (not isinstance(r.get("payload"), dict)
+                                                    or r["payload"].get("id") != native_id)
+               for r in records):
+            raise CaptureError("transcript identity mismatch")
+    elif {r.get("sessionId") for r in records if r.get("sessionId")} - {native_id}:
+        raise CaptureError("transcript identity mismatch")
+    has_messages = previous["has_messages"] or _has_messages(records)
+    # A chained digest: stable while nothing new arrives, never compared with a full-read hash.
+    source_hash = (hashlib.sha256(str(previous.get("source_hash", "")).encode() + chunk[:end]).hexdigest()
+                   if end else previous.get("source_hash"))
+    return {"entries": _entries(records, runtime, not has_messages), "timestamp": None,
+            "source_session_id": None, "offset": offset + end, "source_bytes": offset + len(chunk),
+            "source_hash": source_hash, "source_inode": previous["source_inode"],
+            "has_messages": has_messages, "prefix_check": current, "incremental": True}
 
 
 def _read(path: Path) -> str:
@@ -309,22 +397,38 @@ def capture(config: dict[str, Any], runtime: str, native_id: str,
             raise CaptureError("invalid capture timezone") from None
     if instance_id is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}", instance_id):
         raise CaptureError("invalid instance identity")
-    parsed = parse_transcript(transcript_path, runtime, native_id)
+    _check_arguments(runtime, native_id)
     masker = _masker(config)
     safe_id = masker(native_id)
     safe_instance = masker(instance_id or "unspecified")
-    rendered = {e["key"]: _render(e, masker) for e in parsed["entries"]}
-    digested = {e["key"]: _render(e, masker, digest=True) for e in parsed["entries"]}
     identity = hashlib.sha256(f"{runtime}:{native_id}".encode()).hexdigest()
     brain = Path(config["brain_dir"]).expanduser().resolve()
     state_dir = Path(config.get("capture_state_dir") or brain / ".continuity-capture").expanduser()
     state_path = state_dir / f"{identity}.json"
+
+    def prepare(previous: dict[str, Any], incremental: bool = True) -> tuple[dict, dict, dict]:
+        """Parse (only past the cursor when it still holds) and mask; nothing is written."""
+        parsed = None
+        if incremental and previous:
+            parsed = parse_transcript_since(transcript_path, runtime, native_id, previous)
+        if parsed is None:
+            parsed = parse_transcript(transcript_path, runtime, native_id, previous.get("offset"))
+        return (parsed, {e["key"]: _render(e, masker) for e in parsed["entries"]},
+                {e["key"]: _render(e, masker, digest=True) for e in parsed["entries"]})
+
+    try:
+        hint = json.loads(_read(state_path) or "{}")
+    except (OSError, ValueError):
+        hint = {}
+    parsed, rendered, digested = prepare(hint if isinstance(hint, dict) else {})
     state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     lock_fd = os.open(state_dir / ".capture.lock", os.O_CREAT | os.O_RDWR, 0o600)
     try:
         with os.fdopen(lock_fd, "r+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             previous = json.loads(_read(state_path) or "{}")
+            if previous != hint:  # another capture moved the cursor after the unlocked read
+                parsed, rendered, digested = prepare(previous)
             start = _start_date(previous.get("started_at") or parsed["timestamp"])
             # Existing raw captures are never moved when presentation settings
             # change. Only a first capture chooses its local filename/day index.
@@ -341,6 +445,10 @@ def capture(config: dict[str, Any], runtime: str, native_id: str,
             old_digest = _read(digest)
             present = set(EVENT_MARKER.findall(old_body))
             present_digest = set(EVENT_MARKER.findall(old_digest))
+            if parsed.get("incremental") and (present != present_digest
+                                              or len(present) != previous.get("total_records")):
+                # The artifacts no longer hold every earlier record; repair them from a full read.
+                parsed, rendered, digested = prepare(previous, incremental=False)
             pending = [e for e in parsed["entries"] if e["key"] not in present]
             pending_digest = [e for e in parsed["entries"] if e["key"] not in present_digest]
             body = old_body or header
@@ -351,21 +459,30 @@ def capture(config: dict[str, Any], runtime: str, native_id: str,
             digest_body += "".join(digested[e["key"]] for e in pending_digest)
             total = len(set(EVENT_MARKER.findall(body)))
             generation = int(previous.get("source_generation", 0))
-            if previous and (parsed["offset"] < previous.get("offset", 0)
-                             or parsed["source_inode"] != previous.get("source_inode")
-                             or (parsed["offset"] == previous.get("offset")
-                                 and parsed["source_hash"] != previous.get("source_hash"))
-                             or str(Path(transcript_path).expanduser().resolve()) != previous.get("source")):
-                generation += 1
+            source = str(Path(transcript_path).expanduser().resolve())
+            if previous and not parsed.get("incremental"):
+                prior = previous.get("offset", 0)
+                if "prefix_check" in previous:  # truncated, or rewritten before the cursor
+                    rewritten = (parsed["offset"] < prior
+                                 or parsed["previous_prefix_check"] != previous["prefix_check"])
+                else:  # a cursor saved before prefix checks existed
+                    rewritten = parsed["offset"] < prior or (
+                        parsed["offset"] == prior and parsed["source_hash"] != previous.get("source_hash"))
+                if (rewritten or parsed["source_inode"] != previous.get("source_inode")
+                        or source != previous.get("source")):
+                    generation += 1
             marker = f"<!-- continuity-session:{identity} -->"
             # Counts live in the owned state/digest; an index row stays stable
             # so independent providers can append under the same inode lock.
             row = f"{marker}\n- {runtime} `{safe_id}` · [{base}]({start:%Y-%m}/{base}.md)\n"
+            session = (previous.get("source_session_id", "") if parsed.get("incremental")
+                       else masker(str(parsed["source_session_id"] or "")))
             state = {"schema_version": 1, "runtime": runtime, "native_id": safe_id,
-                     "instance_id": safe_instance, "source": str(Path(transcript_path).expanduser().resolve()),
-                     "source_session_id": masker(str(parsed["source_session_id"] or "")),
+                     "instance_id": safe_instance, "source": source,
+                     "source_session_id": session,
                      "started_at": start.isoformat(), "offset": parsed["offset"],
                      "source_hash": parsed["source_hash"], "source_inode": parsed["source_inode"],
+                     "prefix_check": parsed["prefix_check"], "has_messages": parsed["has_messages"],
                      "source_generation": generation,
                      "total_records": total, "file": str(output), "digest": str(digest), "index": str(index)}
             # Never rewrite an unchanged artifact. The supplied source is never touched.

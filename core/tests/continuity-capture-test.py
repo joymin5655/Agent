@@ -282,6 +282,98 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(r["total_records"], 1)
         self.assertIn("&lt;!-- continuity-event", self.output(r))
 
+    # --- incremental capture: only records after the saved cursor are parsed and masked -----
+
+    def _sequence(self, steps: list[str], runtime: str, sid: str, full: bool) -> tuple[bytes, bytes, list]:
+        """Append each raw step and capture; `full` drops the cursor check so every capture rereads."""
+        root = Path(tempfile.mkdtemp(dir=self.root))
+        config = {"brain_dir": str(root / "brain"), "capture_state_dir": str(root / "state")}
+        source = root / "source.jsonl"
+        results = []
+        with patch.object(cap, "parse_transcript", wraps=cap.parse_transcript) as reads:
+            for raw in steps:
+                with source.open("a") as stream:
+                    stream.write(raw)
+                if full:
+                    for path in (root / "state").glob("*.json"):
+                        data = json.loads(path.read_text())
+                        data.pop("prefix_check", None)
+                        path.write_text(json.dumps(data))
+                results.append(cap.capture(config, runtime, sid, source))
+        self.assertEqual(reads.call_count, len(steps) if full else 1)
+        last = results[-1]
+        return (Path(last["file"]).read_bytes(), Path(last["digest"]).read_bytes(),
+                [(r["records"], r["total_records"], r["source_generation"]) for r in results])
+
+    @staticmethod
+    def _lines(rows: list[dict]) -> str:
+        return "".join(json.dumps(r) + "\n" for r in rows)
+
+    def test_incremental_codex_capture_matches_full_reread(self) -> None:
+        def event(kind: str, text: str, n: int) -> dict:
+            return {"type": "event_msg", "timestamp": STAMP, "ordinal": n,
+                    "payload": {"type": kind, "message": text}}
+        message = {"type": "response_item", "timestamp": STAMP, "ordinal": 7,
+                   "payload": {"type": "message", "role": "assistant",
+                               "content": [{"type": "output_text", "text": "native token=abcd1234 reply"}]}}
+        call = {"type": "response_item", "timestamp": STAMP, "ordinal": 3,
+                "payload": {"type": "function_call", "name": "exec", "arguments": "{\"cmd\": \"ls\"}"}}
+        steps = [
+            self._lines([codex("thread-a")[0], event("user_message", "Fallback request", 1), call]),
+            self._lines([event("agent_message", "Fallback reply", 2)]) + json.dumps(message)[:40],
+            json.dumps(message)[40:] + "\n" + self._lines([call, event("agent_message", "Hidden now", 8)]),
+            "",
+        ]
+        self.assertEqual(self._sequence(steps, "codex", "thread-a", full=False),
+                         self._sequence(steps, "codex", "thread-a", full=True))
+
+    def test_incremental_claude_capture_matches_full_reread(self) -> None:
+        tool = {"type": "assistant", "timestamp": STAMP, "sessionId": "claude-a", "uuid": "tool-1",
+                "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "name": "Bash", "input": {"command": "echo hi"}}]}}
+        steps = [self._lines(claude("claude-a")), self._lines([tool, claude("claude-a")[0]]), ""]
+        self.assertEqual(self._sequence(steps, "claude", "claude-a", full=False),
+                         self._sequence(steps, "claude", "claude-a", full=True))
+
+    def test_unchanged_prefix_skips_the_full_read(self) -> None:
+        rows = codex("thread-a")
+        self.write(rows)
+        cap.capture(self.config, "codex", "thread-a", self.source)
+        with self.source.open("a") as stream:
+            stream.write(self._lines([{"type": "response_item", "timestamp": STAMP, "ordinal": 2,
+                                       "payload": {"type": "message", "role": "assistant",
+                                                   "content": [{"type": "output_text", "text": "Next"}]}}]))
+        with patch.object(cap, "parse_transcript", side_effect=AssertionError("full read")):
+            result = cap.capture(self.config, "codex", "thread-a", self.source)
+        self.assertEqual((result["records"], result["total_records"], result["source_generation"]), (1, 2, 0))
+
+    def test_rewritten_longer_source_is_a_new_generation(self) -> None:
+        self.write(codex("thread-a", "Old request"))
+        cap.capture(self.config, "codex", "thread-a", self.source)
+        self.write(codex("thread-a", "A replaced and longer request", ordinal=5) + codex("thread-a", "More", 6)[1:])
+        result = cap.capture(self.config, "codex", "thread-a", self.source)
+        self.assertEqual(result["source_generation"], 1)
+        self.assertIn("A replaced and longer request", self.output(result))
+
+    def test_missing_digest_rows_force_a_full_repair(self) -> None:
+        self.write(codex("thread-a"))
+        first = cap.capture(self.config, "codex", "thread-a", self.source)
+        Path(first["digest"]).unlink()
+        with self.source.open("a") as stream:
+            stream.write(self._lines(codex("thread-a", "Second", 2)[1:]))
+        result = cap.capture(self.config, "codex", "thread-a", self.source)
+        self.assertEqual(Path(result["digest"]).read_text().count("<!-- continuity-event:"), 2)
+
+    def test_appended_foreign_session_metadata_is_refused(self) -> None:
+        self.write(codex("thread-a"))
+        first = cap.capture(self.config, "codex", "thread-a", self.source)
+        before = Path(first["file"]).read_bytes()
+        with self.source.open("a") as stream:
+            stream.write(self._lines(codex("thread-b", "Other", 2)))
+        with self.assertRaises(cap.CaptureError):
+            cap.capture(self.config, "codex", "thread-a", self.source)
+        self.assertEqual(before, Path(first["file"]).read_bytes())
+
     def test_same_capture_concurrency_is_idempotent(self) -> None:
         self.write(codex("thread-a"))
         context = multiprocessing.get_context("spawn")

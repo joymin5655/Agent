@@ -234,5 +234,56 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(list(self.store.root.glob(".state-*")), [])
 
 
+class CaptureScaleTests(unittest.TestCase):
+    """A second capture of a large transcript reads only what was appended (Stop hook budget 60s)."""
+
+    SOURCE_BYTES = int(os.environ.get("CONTINUITY_CAPTURE_SCALE_BYTES", 200 * 1024 * 1024))
+    BUDGET_SECONDS = 60
+
+    def test_second_capture_of_large_transcript_is_incremental_and_identical(self) -> None:
+        import shutil
+        import time
+        import continuity_capture as cap
+        temporary = tempfile.TemporaryDirectory(prefix="cntc-scale-")
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        source = root / "source.jsonl"
+        stamp = "2026-01-02T03:04:05Z"
+
+        def item(n: int) -> str:
+            text = f"record {n} " + ("lorem ipsum dolor sit amet " * 150)
+            return json.dumps({"type": "response_item", "timestamp": stamp, "ordinal": n,
+                               "payload": {"type": "message", "role": "assistant" if n % 2 else "user",
+                                           "content": [{"type": "output_text", "text": text}]}}) + "\n"
+        with source.open("w") as out:
+            out.write(json.dumps({"type": "session_meta", "timestamp": stamp,
+                                  "payload": {"id": "thread-scale", "timestamp": stamp}}) + "\n")
+            n = 0
+            while out.tell() < self.SOURCE_BYTES:
+                n += 1
+                out.write(item(n))
+        first = {"brain_dir": str(root / "a/brain"), "capture_state_dir": str(root / "a/state")}
+        cap.capture(first, "codex", "thread-scale", source)
+        shutil.copytree(root / "a", root / "b")
+        with source.open("a") as out:
+            out.write(item(n + 1) + item(n + 2))
+        started = time.monotonic()
+        with patch.object(cap, "parse_transcript", side_effect=AssertionError("full read")):
+            fast = cap.capture(first, "codex", "thread-scale", source)
+        elapsed = time.monotonic() - started
+        self.assertLess(elapsed, self.BUDGET_SECONDS)
+        self.assertEqual(fast["records"], 2)
+        second = {"brain_dir": str(root / "b/brain"), "capture_state_dir": str(root / "b/state")}
+        for path in (root / "b/state").glob("*.json"):
+            data = json.loads(path.read_text())
+            data.pop("prefix_check")
+            path.write_text(json.dumps(data))
+        full = cap.capture(second, "codex", "thread-scale", source)
+        for key in ("file", "digest"):
+            self.assertEqual(Path(fast[key]).read_bytes(), Path(full[key]).read_bytes(), key)
+        print(f"\nincremental second capture of {source.stat().st_size} bytes: {elapsed:.2f}s",
+              file=sys.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
