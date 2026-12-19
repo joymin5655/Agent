@@ -510,14 +510,14 @@ class StoreTests(unittest.TestCase):
     def test_prune_removes_only_old_temporaries(self) -> None:
         self.register()
         old, fresh = self.root / ".state-old", self.root / ".notice-lock-fresh"
-        other = self.root / "keep-me"
-        for path in (old, fresh, other):
+        marker_temp, other = self.root / ".prune-old", self.root / "keep-me"
+        for path in (old, fresh, marker_temp, other):
             path.write_text("x")
-        os.utime(old, (time.time() - 7200, time.time() - 7200))
-        os.utime(other, (time.time() - 7200, time.time() - 7200))
+        for path in (old, marker_temp, other):
+            os.utime(path, (time.time() - 7200, time.time() - 7200))
         result = self._prune({})
-        self.assertEqual([".state-old"], result["stale_temporaries"])
-        self.assertFalse(old.exists())
+        self.assertEqual([".prune-old", ".state-old"], result["stale_temporaries"])
+        self.assertFalse(old.exists() or marker_temp.exists())
         self.assertTrue(fresh.exists() and other.exists())
 
     def test_prune_keeps_instance_seen_again_during_observation(self) -> None:
@@ -531,6 +531,18 @@ class StoreTests(unittest.TestCase):
             result = self.store.prune(set, days=7, unverified_days=14)
         self.assertEqual(0, result["archived"])
         self.assertIn(moved, self.store.read()["instances"])
+
+    def test_prune_reads_owners_after_observation_under_the_lock(self) -> None:
+        late_owner = self._aged("late-owner", 30, pid=941)
+        owners: set[str] = set()
+
+        def observe(pairs):  # a task names this instance after the unlocked snapshot was taken
+            owners.add(late_owner)
+            return [{"liveness": "dead", "proc_start": None, "reason": "test"} for _ in pairs]
+        with patch("continuity_store.process_evidence_many", side_effect=observe):
+            result = self.store.prune(lambda: set(owners), days=7, unverified_days=14)
+        self.assertEqual(0, result["archived"])
+        self.assertIn(late_owner, self.store.read()["instances"])
 
     def test_prune_rejects_nonpositive_thresholds(self) -> None:
         for days, unverified in ((0, 14), (7, 0), (True, 14)):

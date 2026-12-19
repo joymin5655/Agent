@@ -276,7 +276,7 @@ class CaptureScaleTests(unittest.TestCase):
         second = {"brain_dir": str(root / "b/brain"), "capture_state_dir": str(root / "b/state")}
         for path in (root / "b/state").glob("*.json"):
             data = json.loads(path.read_text())
-            data.pop("prefix_check")
+            data.pop("has_messages")
             path.write_text(json.dumps(data))
         full = cap.capture(second, "codex", "thread-scale", source)
         for key in ("file", "digest"):

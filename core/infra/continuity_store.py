@@ -29,7 +29,7 @@ FRESHNESS_SECONDS = 30 * 60
 HEARTBEAT_WRITE_SECONDS = 30
 # Temporary files of an atomic write or lock handover; one this old outlived a killed writer.
 STALE_TEMPORARY_SECONDS = 60 * 60
-TEMPORARY_PATTERNS = (".state-*", ".notice-lock-*")
+TEMPORARY_PATTERNS = (".state-*", ".notice-lock-*", ".prune-*")
 
 
 class ContinuityError(Exception):
@@ -520,6 +520,7 @@ class ContinuityStore:
         folder = self.root / "archive"
         folder.mkdir(mode=0o700, exist_ok=True)
         target = folder / f"instances-{datetime.now(timezone.utc):%Y-%m}.jsonl"
+        created = not target.exists()
         fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         stamp = now_iso()
         with os.fdopen(fd, "a", encoding="utf-8") as out:
@@ -529,6 +530,12 @@ class ContinuityStore:
                 out.write(json.dumps({**row, "archived_at": stamp}, ensure_ascii=False, sort_keys=True) + "\n")
             out.flush()
             os.fsync(out.fileno())
+        if created:  # a new file's directory entry must be durable before rows leave the state
+            folder_fd = os.open(folder, os.O_RDONLY)
+            try:
+                os.fsync(folder_fd)
+            finally:
+                os.close(folder_fd)
         return target
 
     def prune(

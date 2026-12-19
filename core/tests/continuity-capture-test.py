@@ -297,7 +297,7 @@ class CaptureTests(unittest.TestCase):
                 if full:
                     for path in (root / "state").glob("*.json"):
                         data = json.loads(path.read_text())
-                        data.pop("prefix_check", None)
+                        data.pop("has_messages", None)
                         path.write_text(json.dumps(data))
                 results.append(cap.capture(config, runtime, sid, source))
         self.assertEqual(reads.call_count, len(steps) if full else 1)
@@ -354,6 +354,26 @@ class CaptureTests(unittest.TestCase):
         result = cap.capture(self.config, "codex", "thread-a", self.source)
         self.assertEqual(result["source_generation"], 1)
         self.assertIn("A replaced and longer request", self.output(result))
+
+    def test_same_length_rewrite_before_cursor_is_read_in_full(self) -> None:
+        self.write(codex("thread-a", "Middle one") + codex("thread-a", "Last one", 2)[1:])
+        cap.capture(self.config, "codex", "thread-a", self.source)
+        self.write(codex("thread-a", "Middle two") + codex("thread-a", "Last one", 2)[1:]
+                   + codex("thread-a", "Appended", 3)[1:])
+        with patch.object(cap, "parse_transcript", wraps=cap.parse_transcript) as reads:
+            result = cap.capture(self.config, "codex", "thread-a", self.source)
+        self.assertEqual(1, reads.call_count)
+        self.assertEqual(1, result["source_generation"])  # events keep their keys; the count shows it
+        self.assertIn("Appended", self.output(result))
+
+    def test_same_length_identity_rewrite_before_cursor_is_refused(self) -> None:
+        self.write(codex("thread-a"))
+        first = cap.capture(self.config, "codex", "thread-a", self.source)
+        before = Path(first["file"]).read_bytes()
+        self.write(codex("thread-b") + codex("thread-a", "Next", 2)[1:])
+        with self.assertRaises(cap.CaptureError):
+            cap.capture(self.config, "codex", "thread-a", self.source)
+        self.assertEqual(before, Path(first["file"]).read_bytes())
 
     def test_missing_digest_rows_force_a_full_repair(self) -> None:
         self.write(codex("thread-a"))

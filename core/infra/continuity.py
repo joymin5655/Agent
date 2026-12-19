@@ -238,7 +238,7 @@ def main(argv=None):
             return 0
         from continuity_tasks import Tasks
         tasks = Tasks(config, store) if args.command in {
-            "tasks", "search", "checkpoint", "resolve", "handoff", "refresh", "prune"
+            "tasks", "search", "checkpoint", "resolve", "handoff", "refresh"
         } else None
         if args.command == "status":
             result = view(config, store, args.project)
@@ -279,14 +279,16 @@ def main(argv=None):
         elif args.command == "refresh":
             result = tasks.refresh()
         elif args.command == "prune":
+            # The marker records the last real automatic run; a preview never moves it.
+            record = args.auto and not args.dry_run
             try:
-                result = tasks.prune_instances(args.days, dry_run=args.dry_run)
-            except (ContinuityError, ValueError, OSError) as exc:
-                if args.auto:
+                result = Tasks(config, store).prune_instances(args.days, dry_run=args.dry_run)
+            except Exception as exc:
+                if record:
                     write_prune_marker(config["state_dir"], {"finished_at": now_iso(),
                                                              "error": type(exc).__name__})
                 raise
-            if args.auto:
+            if record:
                 write_prune_marker(config["state_dir"], {"finished_at": now_iso(), **result})
         elif args.command == "capture":
             from continuity_capture import capture

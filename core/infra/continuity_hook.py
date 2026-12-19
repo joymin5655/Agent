@@ -1,6 +1,7 @@
 """Native lifecycle adapter; instructions and local hooks are not a sandbox."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import math
@@ -93,9 +94,15 @@ def _start_prune(config):
     source = config.get("config_path")
     if not config.get("auto_prune", True) or not source or not Path(source).is_file():
         return
-    if not prune_due(config["state_dir"]):
-        return
-    write_prune_marker(config["state_dir"], {"started_at": now_iso()})
+    folder = Path(config["state_dir"])
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Two sessions starting together check and stamp the marker one after the other.
+    fd = os.open(folder / "prune.lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    with os.fdopen(fd, "r+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not prune_due(folder):
+            return
+        write_prune_marker(folder, {"started_at": now_iso()})
     subprocess.Popen(
         [sys.executable, "-B", str(Path(__file__).with_name("continuity.py")), "--config", source,
          "prune", "--auto"],

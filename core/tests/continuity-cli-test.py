@@ -36,19 +36,50 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stderr)
         return json.loads(result.stdout if expected == 0 else result.stderr)
 
-    def test_prune_archives_closed_instance_but_keeps_task_owner(self):
+    def _stop_all(self):
+        """Make every registered instance a stopped one: no such process, last seen long ago."""
+        state_file = self.root / "state" / "state.json"
+        state = json.loads(state_file.read_text())
+        for row in state["instances"].values():
+            row.update(pid=2 ** 22 + 7, proc_start="Thu Jan  1 00:00:00 2026",
+                       last_seen_at="2026-01-01T00:00:00+00:00")
+        state_file.write_text(json.dumps(state))
+        return state_file
+
+    def test_prune_keeps_handoff_offerer_and_refuses_unreadable_work_items(self):
+        owner = self.run_cli("register", "--runtime", "claude", "--session", "owner",
+                             "--cwd", str(self.root))["instance_id"]
+        offerer = self.run_cli("register", "--runtime", "codex", "--session", "offerer",
+                               "--cwd", str(self.root))["instance_id"]
+        task = self.run_cli("checkpoint", "--instance", owner, "--title", "offered")
+        record = self.root / "handoff" / "work-items" / f"{task['task_id']}.json"
+        data = json.loads(record.read_text())
+        data["pending_transfer"] = {"runtime": "claude", "native_id": "next",
+                                    "offered_by": offerer, "offered_at": data["updated_at"]}
+        record.write_text(json.dumps(data))
+        state_file = self._stop_all()
+        items = record.parent
+        items.chmod(0)
+        try:
+            refused = self.run_cli("prune", "--auto", expected=1)
+        finally:
+            items.chmod(0o700)
+        self.assertIn("work items unreadable", refused["error"])
+        self.assertEqual(json.loads((self.root / "state" / "prune-last.json").read_text())["error"],
+                         "TaskError")
+        self.assertEqual(set(json.loads(state_file.read_text())["instances"]), {owner, offerer})
+        self.assertEqual(self.run_cli("prune")["archived"], 0)
+        self.assertEqual(set(json.loads(state_file.read_text())["instances"]), {owner, offerer})
+
+    def test_prune_archives_stopped_instance_but_keeps_task_owner(self):
         owner = self.run_cli("register", "--runtime", "claude", "--session", "owner",
                              "--cwd", str(self.root))
         task = self.run_cli("checkpoint", "--instance", owner["instance_id"], "--title", "owned")
         gone = self.run_cli("register", "--runtime", "claude", "--session", "gone",
                             "--cwd", str(self.root))
-        state_file = self.root / "state" / "state.json"
-        state = json.loads(state_file.read_text())
-        for row in state["instances"].values():  # both stopped a while ago (no such process)
-            row.update(pid=2 ** 22 + 7, proc_start="Thu Jan  1 00:00:00 2026",
-                       last_seen_at="2026-01-01T00:00:00+00:00")
-        state_file.write_text(json.dumps(state))
-        preview = self.run_cli("prune", "--dry-run")
+        state_file = self._stop_all()
+        preview = self.run_cli("prune", "--dry-run", "--auto")
+        self.assertFalse((self.root / "state" / "prune-last.json").exists())
         self.assertEqual((preview["archived"], preview["remaining"]), (1, 1))
         self.assertEqual(set(json.loads(state_file.read_text())["instances"]),
                          {owner["instance_id"], gone["instance_id"]})

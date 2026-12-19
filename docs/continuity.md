@@ -67,6 +67,17 @@ Invoke the configured launcher or `python3 core/infra/continuity.py --config FIL
   only the source whose metadata matches the full native thread ID.
 - `refresh`: explicitly regenerate the board; `close --instance UUID`: close only
   that instance and release its claims. A stopped turn does neither.
+- `prune [--days N] [--dry-run] [--auto]`: move instances inactive for `N` days
+  (default 7) that have stopped acting to `STATE_DIR/archive/instances-YYYY-MM.jsonl`
+  (appended and fsynced before `state.json` is rewritten; restore a row by copying it
+  back). "Stopped" follows the `--orphan` rule above: a dead or reused PID, or 14 days
+  without activity when the process cannot be verified; a verified live non-Codex
+  process is never archived. An instance stays while a work item names it (owner or
+  handoff offerer, completed items included), a claim or transfer names it, or a
+  remaining instance names it as parent. If the work-item folder or a record cannot be
+  read, nothing is pruned. The same run removes `.state-*`, `.notice-lock-*` and
+  `.prune-*` temporaries older than one hour. `--dry-run` only reports. `--auto`
+  records the result (or the error class) in `STATE_DIR/prune-last.json`.
 
 A claim whose owner is a live process is normally refused. One exception covers
 Claude Code's automatic `/clear`, which continues in the same OS process under a
@@ -105,6 +116,12 @@ PreCompact keeps the turn active and does not complete work or release ownership
 
 `notice_budget_seconds` (default `3.0`; finite, above 0, capped at 10) caps the start/prompt notice. The notice is computed by a separate worker process (one at a time, `notice-worker.lock`); the hook only waits on its output. Past the budget that turn gets no notice, `notice_budget_exceeded` is logged, and the worker keeps filling the cache so the next turn gets the notice from it. While a worker is still alive (for example stuck on an unplugged or stalled external volume) later turns log `notice_worker_busy` and get no notice, so notices stay missing until the volume answers again.
 
+A SessionStart hook starts `prune --auto` in the background at most once a day (the
+`prune-last.json` mtime, checked and stamped under `prune.lock`); it never waits for it.
+Set `auto_prune: false` to turn this off; it also needs the configuration file path the
+launcher passed. `hook-events.jsonl` is a diagnostic feed: at 20 MB it is renamed to
+`hook-events.jsonl.1` (one previous generation) and a new file starts.
+
 `observe_all_sessions` defaults to `false`: sessions outside `managed_roots` are
 ignored unless they target a managed path. Set it to `true` to observe lifecycle
 and capture home-directory chats too. This does not expand checkout protection:
@@ -132,8 +149,12 @@ observed coverage separately from configured coverage.
 Capture has separate Claude/Codex parsers, verifies native identity, omits private
 reasoning, and masks content before any artifact is written. A configured legacy
 redactor is reused; its failure aborts capture. Transcript/digest/index writes are
-idempotent, locked, and recoverable after interruption. Knowledge search reads the
-configured index first; it does not promote raw material into a curated wiki.
+idempotent, locked, and recoverable after interruption. A later capture of the same
+source parses and masks only the records after the saved cursor: the bytes before it are
+hashed again and must match the saved hash, the path and file identity must be the same,
+and the artifacts must still hold every earlier record; otherwise the whole source is
+reread, and a changed or shortened prefix starts a new `source_generation`. Knowledge
+search reads the configured index first; it does not promote raw material into a curated wiki.
 
 ## Validation
 

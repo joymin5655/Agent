@@ -750,11 +750,21 @@ class Tasks:
     def prune_instances(self, days: int, *, dry_run: bool = False) -> dict[str, Any]:
         """Archive stopped, long-inactive instances that no work item names as owner or offerer.
 
-        Every task record is read (completed ones too); an unreadable record stops the prune,
-        because the instances it names cannot be known."""
+        Every task record is read (completed ones too); an unreadable record or folder stops the
+        prune, because the instances it names cannot be known. `Path.glob` would hide a folder it
+        cannot list, so the folder is listed directly."""
         def named() -> set[str]:
+            try:
+                names = sorted(os.listdir(self.items_dir))
+            except FileNotFoundError:
+                names = []  # the configured handoff folder exists (checked at start) but holds no tasks
+            except OSError as error:
+                raise TaskError(f"work items unreadable; nothing pruned ({type(error).__name__})") from None
             ids = set()
-            for task in self._records():
+            for name in names:
+                if name.startswith(".") or not name.endswith(".json"):
+                    continue
+                task = self._read_task(name[:-len(".json")])
                 ids.add(task["owner_instance_id"])
                 pending = task.get("pending_transfer") or {}
                 if isinstance(pending.get("offered_by"), str):

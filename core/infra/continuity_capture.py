@@ -173,7 +173,7 @@ def _codex_entries(record: dict[str, Any], event_fallback: bool) -> list[dict[st
     return []
 
 
-PREFIX_CHECK_BYTES = 64 * 1024
+HASH_BLOCK_BYTES = 1024 * 1024
 
 
 def _check_arguments(runtime: str, native_id: str) -> None:
@@ -218,14 +218,6 @@ def _entries(records: list[dict[str, Any]], runtime: str, fallback: bool) -> lis
     return entries
 
 
-def _prefix_check(read: Callable[[int, int], bytes], offset: int) -> dict[str, str]:
-    """Hashes of the first and last bytes before `offset`: a cheap test that a captured prefix
-    was neither truncated nor replaced. A change confined to its middle is not detected."""
-    head = read(0, min(PREFIX_CHECK_BYTES, offset))
-    tail = read(max(0, offset - PREFIX_CHECK_BYTES), offset)
-    return {"head": hashlib.sha256(head).hexdigest(), "tail": hashlib.sha256(tail).hexdigest()}
-
-
 def parse_transcript(path: str | Path, runtime: str, native_id: str,
                      previous_offset: int | None = None) -> dict[str, Any]:
     """Read complete JSONL records and verify the explicit native session ID."""
@@ -247,17 +239,14 @@ def parse_transcript(path: str | Path, runtime: str, native_id: str,
         metadata = next((r for r in records if r.get("timestamp")), {})
     has_messages = _has_messages(records)
     stat = Path(path).expanduser().stat()
-
-    def read(start: int, stop: int) -> bytes:
-        return data[start:stop]
-    earlier = previous_offset if isinstance(previous_offset, int) and 0 < previous_offset <= end else None
+    earlier = (previous_offset if isinstance(previous_offset, int) and not isinstance(previous_offset, bool)
+               and 0 <= previous_offset <= end else None)
     return {"entries": _entries(records, runtime, not has_messages),
             "timestamp": metadata.get("timestamp"),
             "source_session_id": metadata.get("session_id"), "offset": end,
             "source_bytes": len(data), "source_hash": hashlib.sha256(data[:end]).hexdigest(),
             "source_inode": f"{stat.st_dev}:{stat.st_ino}", "has_messages": has_messages,
-            "prefix_check": _prefix_check(read, end),
-            "previous_prefix_check": _prefix_check(read, earlier) if earlier else None}
+            "previous_hash": None if earlier is None else hashlib.sha256(data[:earlier]).hexdigest()}
 
 
 def parse_transcript_since(path: str | Path, runtime: str, native_id: str,
@@ -265,35 +254,38 @@ def parse_transcript_since(path: str | Path, runtime: str, native_id: str,
     """Parse only the records after a previous capture's cursor.
 
     None means a full read is required: no usable cursor, another path or file, a source
-    shorter than the cursor, or a changed head or tail before it. Identity is checked on the
-    new records; the earlier ones passed the same check when they were captured.
+    shorter than the cursor, or any byte before the cursor changed. The bytes already captured
+    are hashed again (no parsing or masking) and must match the saved `source_hash`, so the
+    result equals a full reread. Identity is checked on the new records; the earlier ones
+    passed the same check when they were captured.
     """
     _check_arguments(runtime, native_id)
-    offset, check = previous.get("offset"), previous.get("prefix_check")
+    offset, saved = previous.get("offset"), previous.get("source_hash")
     if (not isinstance(offset, int) or isinstance(offset, bool) or offset <= 0
-            or not isinstance(check, dict) or not isinstance(previous.get("has_messages"), bool)):
+            or not isinstance(saved, str) or not isinstance(previous.get("has_messages"), bool)):
         return None
     source = Path(path).expanduser()
     try:
         resolved = str(source.resolve())
-        stream = source.open("rb")
+        with source.open("rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (resolved != previous.get("source") or info.st_size < offset
+                    or f"{info.st_dev}:{info.st_ino}" != previous.get("source_inode")):
+                return None
+            digest, left = hashlib.sha256(), offset
+            while left:
+                block = stream.read(min(HASH_BLOCK_BYTES, left))
+                if not block:
+                    return None  # shrank while being read
+                digest.update(block)
+                left -= len(block)
+            if digest.hexdigest() != saved:
+                return None
+            chunk = stream.read()
     except OSError as exc:
         raise CaptureError("transcript unavailable") from exc
-    with stream:
-        info = os.fstat(stream.fileno())
-        if (resolved != previous.get("source") or info.st_size < offset
-                or f"{info.st_dev}:{info.st_ino}" != previous.get("source_inode")):
-            return None
-
-        def read(start: int, stop: int) -> bytes:
-            stream.seek(start)
-            return stream.read(stop - start)
-        if _prefix_check(read, offset) != check:
-            return None
-        stream.seek(offset)
-        chunk = stream.read()
-        records, end = _complete_records(chunk)
-        current = _prefix_check(read, offset + end) if end else check
+    records, end = _complete_records(chunk)
+    digest.update(chunk[:end])
     if runtime == "codex":
         if any(r.get("type") == "session_meta" and (not isinstance(r.get("payload"), dict)
                                                     or r["payload"].get("id") != native_id)
@@ -302,13 +294,10 @@ def parse_transcript_since(path: str | Path, runtime: str, native_id: str,
     elif {r.get("sessionId") for r in records if r.get("sessionId")} - {native_id}:
         raise CaptureError("transcript identity mismatch")
     has_messages = previous["has_messages"] or _has_messages(records)
-    # A chained digest: stable while nothing new arrives, never compared with a full-read hash.
-    source_hash = (hashlib.sha256(str(previous.get("source_hash", "")).encode() + chunk[:end]).hexdigest()
-                   if end else previous.get("source_hash"))
     return {"entries": _entries(records, runtime, not has_messages), "timestamp": None,
             "source_session_id": None, "offset": offset + end, "source_bytes": offset + len(chunk),
-            "source_hash": source_hash, "source_inode": previous["source_inode"],
-            "has_messages": has_messages, "prefix_check": current, "incremental": True}
+            "source_hash": digest.hexdigest(), "source_inode": previous["source_inode"],
+            "has_messages": has_messages, "incremental": True}
 
 
 def _read(path: Path) -> str:
@@ -427,6 +416,8 @@ def capture(config: dict[str, Any], runtime: str, native_id: str,
         with os.fdopen(lock_fd, "r+") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             previous = json.loads(_read(state_path) or "{}")
+            if not isinstance(previous, dict):
+                raise CaptureError("capture state is not an object")
             if previous != hint:  # another capture moved the cursor after the unlocked read
                 parsed, rendered, digested = prepare(previous)
             start = _start_date(previous.get("started_at") or parsed["timestamp"])
@@ -461,13 +452,9 @@ def capture(config: dict[str, Any], runtime: str, native_id: str,
             generation = int(previous.get("source_generation", 0))
             source = str(Path(transcript_path).expanduser().resolve())
             if previous and not parsed.get("incremental"):
-                prior = previous.get("offset", 0)
-                if "prefix_check" in previous:  # truncated, or rewritten before the cursor
-                    rewritten = (parsed["offset"] < prior
-                                 or parsed["previous_prefix_check"] != previous["prefix_check"])
-                else:  # a cursor saved before prefix checks existed
-                    rewritten = parsed["offset"] < prior or (
-                        parsed["offset"] == prior and parsed["source_hash"] != previous.get("source_hash"))
+                # Truncated, or any byte before the saved cursor changed (appended or not).
+                rewritten = (parsed["offset"] < previous.get("offset", 0)
+                             or parsed["previous_hash"] != previous.get("source_hash"))
                 if (rewritten or parsed["source_inode"] != previous.get("source_inode")
                         or source != previous.get("source")):
                     generation += 1
@@ -482,7 +469,7 @@ def capture(config: dict[str, Any], runtime: str, native_id: str,
                      "source_session_id": session,
                      "started_at": start.isoformat(), "offset": parsed["offset"],
                      "source_hash": parsed["source_hash"], "source_inode": parsed["source_inode"],
-                     "prefix_check": parsed["prefix_check"], "has_messages": parsed["has_messages"],
+                     "has_messages": parsed["has_messages"],
                      "source_generation": generation,
                      "total_records": total, "file": str(output), "digest": str(digest), "index": str(index)}
             # Never rewrite an unchanged artifact. The supplied source is never touched.
