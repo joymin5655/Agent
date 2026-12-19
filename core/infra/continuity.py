@@ -110,7 +110,11 @@ def view(config, store, project=None, *, cache_write=False):
                                if (r["runtime"], r["native_id"]) not in owned]
     if config.get("handoff_dir"):
         try:
-            data["tasks"] = Tasks(config, store).list(project=project, cache_write=cache_write)
+            recent = []
+            data["tasks"] = Tasks(config, store).list(
+                project=project, cache_write=cache_write, project_activity=recent)
+            if recent:
+                data["unlinked_project_activity"] = recent
         except (ContinuityError, OSError, ValueError) as exc:
             data["tasks"] = []
             data["provider_errors"].append({"source": "handoff", "error": type(exc).__name__})

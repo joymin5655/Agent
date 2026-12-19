@@ -244,13 +244,17 @@ def _compute(config, instance_id, cwd):
     from continuity import project_root, view
     store = ContinuityStore(config["state_dir"])
     project = project_root(cwd)
+    scope = config.get("artifact_aliases", {}).get(project, project)
     data = view(config, store, project, cache_write=True)
     sessions = [s for s in data["sessions"] + data["legacy_sessions"]
                 if s.get("instance_id") != instance_id
                 and s.get("liveness") != "dead" and s.get("state") != "ended"
-                and (s.get("project_root") == project or s.get("checkout") == str(cwd))]
+                and (config.get("artifact_aliases", {}).get(s.get("project_root"), s.get("project_root")) == scope
+                     or s.get("checkout") == str(cwd))]
     tasks = data["tasks"]
-    compact = {"sessions": [{k: s.get(k) for k in ("runtime", "native_id", "liveness", "intent", "summary")}
+    compact = {**({"unlinked_project_activity": data["unlinked_project_activity"]}
+                  if data.get("unlinked_project_activity") else {}),
+               "sessions": [{k: s.get(k) for k in ("runtime", "native_id", "liveness", "turn_state", "intent", "summary")}
                              for s in sessions[:8]], "tasks": tasks[:7],
                "claims": {k: v for k, v in data["claims"].items() if k == "checkout:" + str(cwd)},
                "advisory_feed": data["advisory_feed"],

@@ -139,6 +139,69 @@ def _matches_project(row: dict[str, Any], project: str | None) -> bool:
                 and requested.endswith("/" + str(label)))
 
 
+def _artifact_activity(records, project, views, project_activity, projects):
+    """Decorate query copies only. Never infer ownership or approval from file times."""
+    if not project or not views:
+        return
+    base = Path(project).resolve()
+    spec = views.get(str(base))
+    if not spec:
+        return
+    local = [r for r in records if r.get("project_root") in projects
+             and r.get("source_kind") == "work_item"]
+    folders = [""] + [f for f in spec["folders"] if f and Path(f).name == f and f != ".."]
+    allowed = {".txt", ".md", ".html", ".png", ".jpg", ".wav", ".mp3", ".mp4", ".srt", ".json"}
+    recent = []
+    for name in spec["roots"]:
+        root = base / name
+        if not root.is_relative_to(base) or ".." in root.parts or root.resolve() != root:
+            continue
+        try:
+            groups = sorted(root.iterdir())
+        except OSError:
+            continue
+        for group in groups:
+            if group.name.startswith(".") or group.is_symlink() or not group.is_dir():
+                continue
+            owners = [r for r in local if any(Path(e).is_relative_to(group) and ".." not in Path(e).parts
+                                               for e in r.get("evidence", []))]
+            latest = clip = (0, "")
+            for folder in folders:
+                directory = group / folder
+                if directory.is_symlink():
+                    continue
+                try:
+                    with os.scandir(directory) as entries:
+                        for entry in entries:
+                            if (not entry.name.startswith(".") and Path(entry.name).suffix.lower() in allowed
+                                    and entry.is_file(follow_symlinks=False)):
+                                info = entry.stat(follow_symlinks=False)
+                                if info.st_size:
+                                    latest = max(latest, (info.st_mtime, entry.path))
+                                    if entry.name.lower().endswith(".mp4"):
+                                        clip = max(clip, (info.st_mtime, entry.path))
+                except OSError:
+                    continue
+            stamp, filename = latest
+            if not filename:
+                continue
+            item = {"file": str(Path(filename).relative_to(base))[:240],
+                    "modified": datetime.fromtimestamp(stamp, timezone.utc).isoformat()}
+            if clip[1] and clip != latest:
+                item["latest_mp4"] = str(Path(clip[1]).relative_to(base))[:240]
+                item["mp4_modified"] = datetime.fromtimestamp(clip[0], timezone.utc).isoformat()
+            if not owners and stamp >= time.time() - 86400:
+                recent.append(item)
+            for row in owners:
+                if item["modified"] > row.get("artifact_activity", {}).get("modified", ""):
+                    row["artifact_activity"] = dict(item, newer_than_checkpoint=(
+                        stamp > datetime.fromisoformat(row["updated_at"]).timestamp()))
+    if project_activity is not None:
+        project_activity.extend(sorted(recent, key=lambda x: x["modified"], reverse=True)[:3])
+    records.sort(key=lambda r: (r.get("project_root") not in projects,
+                                "artifact_activity" not in r))
+
+
 class Tasks:
     def __init__(self, config: dict[str, Any], store: Any) -> None:
         self.config = config
@@ -436,18 +499,21 @@ class Tasks:
         return done
 
     def list(
-        self, project: str | None = None, *, cache_write: bool = False,
+        self, project: str | None = None, *, cache_write: bool = False, project_activity=None,
     ) -> list[dict[str, Any]]:
         """Queries write nothing; hooks may opt in to one cache file in the state directory."""
+        aliases = self.config.get("artifact_aliases", {})
+        scope = aliases.get(project, project)
+        projects = [scope] + [k for k, v in aliases.items() if v == scope]
         done = self._resolutions()
         records = []
         for task in self._records():
-            if task["status"] != "completed" and _matches_project(task, project):
+            if task["status"] != "completed" and any(_matches_project(task, p) for p in projects):
                 records.append({**task, "source_kind": "work_item",
                                 "source_card": str(self._task_path(task["task_id"]))})
         for row in self._legacy_rows(cache_write=cache_write):
             task_id = legacy_key(row)
-            if task_id in done or not _matches_project(row, project):
+            if task_id in done or not any(_matches_project(row, p) for p in projects):
                 continue
             records.append({
                 **row, "task_id": task_id, "legacy_id": row.get("id"),
@@ -458,6 +524,10 @@ class Tasks:
                 else str(self.handoff_dir / "archive" / str(row.get("card", ""))),
                 "owner_instance_id": None,
             })
+        try:
+            _artifact_activity(records, scope, self.config.get("artifact_views"), project_activity, projects)
+        except (AttributeError, KeyError, OSError, RuntimeError, TypeError, ValueError, OverflowError):
+            pass  # Optional observations must not suppress the handoff.
         return records
 
     def checkpoint(

@@ -46,6 +46,46 @@ class TasksTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
+    def test_artifacts_are_observations_not_checkpoints(self):
+        import os
+        project = str(self.project.resolve())
+        root = Path(project) / "outputs"
+        episode = root / "sample"
+        episode.mkdir(parents=True)
+        self.config["artifact_views"] = {project: {"roots": ["outputs"], "folders": ["img"]}}
+        task = self.tasks.checkpoint(self.sender, "waiting", evidence=[str(episode / "plan")])
+        image = episode / "img" / "frame.png"
+        image.parent.mkdir()
+        image.write_bytes(b"data")
+        future = datetime.now().timestamp() + 10
+        os.utime(image, (future, future))
+        clip = episode / "clip.mp4"
+        clip.write_bytes(b"data")
+        (root / "alias").symlink_to(episode)
+        (episode / "alias.png").symlink_to(image)
+        other = root / "other"
+        other.mkdir()
+        (other / "draft.txt").write_text("fixture-body-omitted")
+        before = snapshot(self.root)
+        activity = []
+        row = self.tasks.list(project, project_activity=activity)[0]
+        self.assertEqual(row["title"], "waiting")
+        self.assertEqual(row["task_id"], task["task_id"])
+        self.assertEqual(row["artifact_activity"]["file"], "outputs/sample/img/frame.png")
+        self.assertEqual(row["artifact_activity"]["latest_mp4"], "outputs/sample/clip.mp4")
+        self.assertTrue(row["artifact_activity"]["newer_than_checkpoint"])
+        self.assertEqual(activity[0]["file"], "outputs/other/draft.txt")
+        self.assertNotIn("fixture-body-omitted", json.dumps(row))
+        self.config["artifact_aliases"] = {str(root): project}
+        self.assertEqual(self.tasks.list(str(root))[0]["artifact_activity"], row["artifact_activity"])
+        self.assertEqual(snapshot(self.root), before)
+        self.assertEqual(self.tasks.list(str(self.root / "elsewhere")), [])
+        clip.rename(clip.with_suffix(".tmp"))
+        os.utime(image, (1, 1))
+        self.assertFalse(self.tasks.list(project)[0]["artifact_activity"]["newer_than_checkpoint"])
+        image.rename(image.with_suffix(".tmp"))
+        self.assertNotIn("artifact_activity", self.tasks.list(project)[0])
+
     def fixture_legacy(self) -> None:
         handoff = Path(self.config["handoff_dir"])
         handoff.mkdir()
