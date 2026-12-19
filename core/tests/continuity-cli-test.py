@@ -71,6 +71,17 @@ class CLITests(unittest.TestCase):
         self.assertEqual(self.run_cli("prune")["archived"], 0)
         self.assertEqual(set(json.loads(state_file.read_text())["instances"]), {owner, offerer})
 
+    def test_prune_refuses_when_the_handoff_folder_is_missing(self):
+        owner = self.run_cli("register", "--runtime", "claude", "--session", "owner",
+                             "--cwd", str(self.root))["instance_id"]
+        self.run_cli("checkpoint", "--instance", owner, "--title", "owned")
+        state_file = self._stop_all()
+        (self.root / "handoff").rename(self.root / "handoff-unmounted")
+        refused = self.run_cli("prune", "--auto", expected=1)
+        self.assertIn("work items unavailable", refused["error"])
+        self.assertEqual(set(json.loads(state_file.read_text())["instances"]), {owner})
+        self.assertFalse((self.root / "state" / "archive").exists())
+
     def test_prune_archives_stopped_instance_but_keeps_task_owner(self):
         owner = self.run_cli("register", "--runtime", "claude", "--session", "owner",
                              "--cwd", str(self.root))

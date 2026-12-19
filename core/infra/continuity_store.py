@@ -518,6 +518,7 @@ class ContinuityStore:
     def _archive(self, rows: list[dict[str, Any]]) -> Path:
         """Append rows to this month's archive and make them durable before state changes."""
         folder = self.root / "archive"
+        new_folder = not folder.exists()
         folder.mkdir(mode=0o700, exist_ok=True)
         target = folder / f"instances-{datetime.now(timezone.utc):%Y-%m}.jsonl"
         created = not target.exists()
@@ -530,12 +531,13 @@ class ContinuityStore:
                 out.write(json.dumps({**row, "archived_at": stamp}, ensure_ascii=False, sort_keys=True) + "\n")
             out.flush()
             os.fsync(out.fileno())
-        if created:  # a new file's directory entry must be durable before rows leave the state
-            folder_fd = os.open(folder, os.O_RDONLY)
+        # New directory entries (the folder, the file) must be durable before rows leave the state.
+        for parent in ([self.root] if new_folder else []) + ([folder] if created else []):
+            parent_fd = os.open(parent, os.O_RDONLY)
             try:
-                os.fsync(folder_fd)
+                os.fsync(parent_fd)
             finally:
-                os.close(folder_fd)
+                os.close(parent_fd)
         return target
 
     def prune(

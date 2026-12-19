@@ -282,7 +282,7 @@ def parse_transcript_since(path: str | Path, runtime: str, native_id: str,
             if digest.hexdigest() != saved:
                 return None
             chunk = stream.read()
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:  # RuntimeError: a symlink loop before Python 3.13
         raise CaptureError("transcript unavailable") from exc
     records, end = _complete_records(chunk)
     digest.update(chunk[:end])
@@ -449,11 +449,16 @@ def capture(config: dict[str, Any], runtime: str, native_id: str,
             digest_body = (old_digest or header.replace("# Session capture", "# Session digest"))
             digest_body += "".join(digested[e["key"]] for e in pending_digest)
             total = len(set(EVENT_MARKER.findall(body)))
-            generation = int(previous.get("source_generation", 0))
+            generation = previous.get("source_generation", 0)
+            if not isinstance(generation, int) or isinstance(generation, bool):
+                raise CaptureError("capture state has an invalid generation")
             source = str(Path(transcript_path).expanduser().resolve())
             if previous and not parsed.get("incremental"):
+                prior = previous.get("offset", 0)
+                if not isinstance(prior, int) or isinstance(prior, bool):
+                    raise CaptureError("capture state has an invalid cursor")
                 # Truncated, or any byte before the saved cursor changed (appended or not).
-                rewritten = (parsed["offset"] < previous.get("offset", 0)
+                rewritten = (parsed["offset"] < prior
                              or parsed["previous_hash"] != previous.get("source_hash"))
                 if (rewritten or parsed["source_inode"] != previous.get("source_inode")
                         or source != previous.get("source")):

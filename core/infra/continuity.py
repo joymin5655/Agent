@@ -285,8 +285,11 @@ def main(argv=None):
                 result = Tasks(config, store).prune_instances(args.days, dry_run=args.dry_run)
             except Exception as exc:
                 if record:
-                    write_prune_marker(config["state_dir"], {"finished_at": now_iso(),
-                                                             "error": type(exc).__name__})
+                    try:  # the original error matters more than a failed marker write
+                        write_prune_marker(config["state_dir"], {"finished_at": now_iso(),
+                                                                 "error": type(exc).__name__})
+                    except OSError:
+                        pass
                 raise
             if record:
                 write_prune_marker(config["state_dir"], {"finished_at": now_iso(), **result})

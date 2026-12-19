@@ -355,25 +355,64 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(result["source_generation"], 1)
         self.assertIn("A replaced and longer request", self.output(result))
 
-    def test_same_length_rewrite_before_cursor_is_read_in_full(self) -> None:
-        self.write(codex("thread-a", "Middle one") + codex("thread-a", "Last one", 2)[1:])
+    @staticmethod
+    def _filler(ordinal: int) -> dict:
+        """About 100 KB, so a change between two fillers lies outside the first and last 64 KiB."""
+        return {"type": "response_item", "timestamp": STAMP, "ordinal": ordinal,
+                "payload": {"type": "message", "role": "assistant",
+                            "content": [{"type": "output_text", "text": "filler " * 14000}]}}
+
+    def test_same_length_rewrite_in_the_middle_is_read_in_full(self) -> None:
+        def source(text: str) -> list[dict]:
+            meta, request = codex("thread-a", text)
+            return [meta, self._filler(10), request, self._filler(11)]
+        self.write(source("Middle one"))
         cap.capture(self.config, "codex", "thread-a", self.source)
-        self.write(codex("thread-a", "Middle two") + codex("thread-a", "Last one", 2)[1:]
-                   + codex("thread-a", "Appended", 3)[1:])
-        with patch.object(cap, "parse_transcript", wraps=cap.parse_transcript) as reads:
+        self.write(source("Middle two") + codex("thread-a", "Appended", 3)[1:])
+        with patch.object(cap, "HASH_BLOCK_BYTES", 4096), \
+                patch.object(cap, "parse_transcript", wraps=cap.parse_transcript) as reads:
             result = cap.capture(self.config, "codex", "thread-a", self.source)
         self.assertEqual(1, reads.call_count)
         self.assertEqual(1, result["source_generation"])  # events keep their keys; the count shows it
         self.assertIn("Appended", self.output(result))
 
-    def test_same_length_identity_rewrite_before_cursor_is_refused(self) -> None:
-        self.write(codex("thread-a"))
+    def test_same_length_identity_rewrite_in_the_middle_is_refused(self) -> None:
+        def source(middle: str) -> list[dict]:
+            return [codex("thread-a")[0], self._filler(10), codex(middle)[0], self._filler(11)]
+        self.write(source("thread-a"))
         first = cap.capture(self.config, "codex", "thread-a", self.source)
         before = Path(first["file"]).read_bytes()
-        self.write(codex("thread-b") + codex("thread-a", "Next", 2)[1:])
+        self.write(source("thread-b") + codex("thread-a", "Next", 2)[1:])
         with self.assertRaises(cap.CaptureError):
             cap.capture(self.config, "codex", "thread-a", self.source)
         self.assertEqual(before, Path(first["file"]).read_bytes())
+
+    def test_unusable_capture_state_or_source_raises_capture_error(self) -> None:
+        self.write(codex("thread-a"))
+        first = cap.capture(self.config, "codex", "thread-a", self.source)
+        state = Path(first["state"])
+        saved = state.read_text()
+        with self.subTest("state is not an object"):
+            state.write_text("[]")
+            with self.assertRaises(cap.CaptureError):
+                cap.capture(self.config, "codex", "thread-a", self.source)
+        with self.subTest("cursor is not a number"):
+            data = json.loads(saved)
+            data.update(offset="12", has_messages=None)
+            state.write_text(json.dumps(data))
+            with self.assertRaises(cap.CaptureError):
+                cap.capture(self.config, "codex", "thread-a", self.source)
+        with self.subTest("generation is not a number"):
+            data = json.loads(saved)
+            data["source_generation"] = None
+            state.write_text(json.dumps(data))
+            with self.assertRaises(cap.CaptureError):
+                cap.capture(self.config, "codex", "thread-a", self.source)
+        with self.subTest("source fails while reading past the cursor"):
+            state.write_text(saved)
+            with patch.object(cap.os, "fstat", side_effect=OSError("I/O error")), \
+                    self.assertRaises(cap.CaptureError):
+                cap.parse_transcript_since(self.source, "codex", "thread-a", json.loads(saved))
 
     def test_missing_digest_rows_force_a_full_repair(self) -> None:
         self.write(codex("thread-a"))

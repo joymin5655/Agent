@@ -76,6 +76,29 @@ class HookTests(unittest.TestCase):
         handle(self.config, "codex", self.event("SessionStart", sid="native-two"))
         self.assertEqual(stamp, marker.stat().st_mtime_ns)  # once per interval
 
+    def test_simultaneous_session_starts_start_one_prune(self):
+        import threading
+
+        import continuity
+        from continuity_hook import _start_prune
+        source = self.root / "config.json"
+        source.write_text("{}")
+        self.config["config_path"] = str(source)
+        real_due = continuity.prune_due
+
+        def slow_due(folder):  # widen the window between the check and the stamp
+            due = real_due(folder)
+            time.sleep(0.3)
+            return due
+        with patch.object(continuity, "prune_due", side_effect=slow_due), \
+                patch("continuity_hook.subprocess.Popen") as popen:
+            threads = [threading.Thread(target=_start_prune, args=(self.config,)) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(popen.call_count, 1)
+
     def test_daily_prune_is_skipped_when_disabled_or_unconfigured(self):
         self.config["observe_all_sessions"] = True
         handle(self.config, "codex", self.event("SessionStart"))  # no config_path

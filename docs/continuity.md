@@ -74,10 +74,11 @@ Invoke the configured launcher or `python3 core/infra/continuity.py --config FIL
   without activity when the process cannot be verified; a verified live non-Codex
   process is never archived. An instance stays while a work item names it (owner or
   handoff offerer, completed items included), a claim or transfer names it, or a
-  remaining instance names it as parent. If the work-item folder or a record cannot be
-  read, nothing is pruned. The same run removes `.state-*`, `.notice-lock-*` and
-  `.prune-*` temporaries older than one hour. `--dry-run` only reports. `--auto`
-  records the result (or the error class) in `STATE_DIR/prune-last.json`.
+  remaining instance names it as parent. If the handoff folder is missing, or the
+  work-item folder or a record cannot be read, nothing is pruned. The same run removes
+  `.state-*`, `.notice-lock-*` and `.prune-*` temporaries older than one hour.
+  `--dry-run` only reports. `--auto` records the result (or the error class) in
+  `STATE_DIR/prune-last.json`.
 
 A claim whose owner is a live process is normally refused. One exception covers
 Claude Code's automatic `/clear`, which continues in the same OS process under a

@@ -757,7 +757,15 @@ class Tasks:
             try:
                 names = sorted(os.listdir(self.items_dir))
             except FileNotFoundError:
-                names = []  # the configured handoff folder exists (checked at start) but holds no tasks
+                # No tasks only when the handoff folder is really there and simply has no task
+                # folder yet; a missing, moved or unmounted handoff folder must stop the prune.
+                try:
+                    present = stat.S_ISDIR(os.lstat(self.handoff_dir).st_mode)
+                except OSError:
+                    present = False
+                if not present or os.path.lexists(self.items_dir):
+                    raise TaskError("work items unavailable; nothing pruned") from None
+                names = []
             except OSError as error:
                 raise TaskError(f"work items unreadable; nothing pruned ({type(error).__name__})") from None
             ids = set()
