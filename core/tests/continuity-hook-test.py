@@ -47,6 +47,44 @@ class HookTests(unittest.TestCase):
         self.assertEqual(instance["turn_state"], "idle")
         self.assertFalse(state["claims"])
 
+    def test_event_log_keeps_one_previous_generation_at_the_limit(self):
+        from continuity_hook import EVENT_LOG_LIMIT_BYTES, _record
+        state = self.root / "state"
+        state.mkdir()
+        log = state / "hook-events.jsonl"
+        with log.open("wb") as out:
+            out.truncate(EVENT_LOG_LIMIT_BYTES)
+        _record(self.config, "codex", "n", "i", "Stop", "observed")
+        self.assertEqual((state / "hook-events.jsonl.1").stat().st_size, EVENT_LOG_LIMIT_BYTES)
+        self.assertEqual(len(log.read_text().splitlines()), 1)
+        _record(self.config, "codex", "n", "i", "Stop", "observed")
+        self.assertEqual(len(log.read_text().splitlines()), 2)
+
+    def test_session_start_runs_the_daily_prune_in_the_background(self):
+        source = self.root / "config.json"
+        self.config.update(observe_all_sessions=True, config_path=str(source))
+        (self.root / "handoff").mkdir()
+        source.write_text(json.dumps(self.config))
+        marker = self.root / "state" / "prune-last.json"
+        handle(self.config, "codex", self.event("SessionStart"))
+        deadline = time.time() + 20
+        while time.time() < deadline and "finished_at" not in json.loads(marker.read_text()):
+            time.sleep(0.2)
+        row = json.loads(marker.read_text())
+        self.assertEqual(row.get("archived"), 0, row)
+        stamp = marker.stat().st_mtime_ns
+        handle(self.config, "codex", self.event("SessionStart", sid="native-two"))
+        self.assertEqual(stamp, marker.stat().st_mtime_ns)  # once per interval
+
+    def test_daily_prune_is_skipped_when_disabled_or_unconfigured(self):
+        self.config["observe_all_sessions"] = True
+        handle(self.config, "codex", self.event("SessionStart"))  # no config_path
+        source = self.root / "config.json"
+        source.write_text("{}")
+        self.config.update(config_path=str(source), auto_prune=False)
+        handle(self.config, "codex", self.event("SessionStart", sid="native-two"))
+        self.assertFalse((self.root / "state" / "prune-last.json").exists())
+
     def test_home_chat_managed_edit_still_checks_peer_claim(self):
         store = ContinuityStore(self.root / "state")
         peer = store.register("claude", "other", str(self.repo))

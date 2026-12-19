@@ -14,6 +14,8 @@ from pathlib import Path
 
 from continuity_store import ContinuityError, ContinuityStore
 
+EVENT_LOG_LIMIT_BYTES = 20 * 1024 * 1024
+
 
 def process_identity(runtime):
     """Identify a runtime ancestor when available. Unknown is not a dead process."""
@@ -69,12 +71,36 @@ def _record(config, runtime, native_id, instance_id, event, outcome):
     """Small diagnostic evidence: no tool arguments, outputs, or prompt bodies."""
     path = Path(config["state_dir"]) / "hook-events.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if path.stat().st_size >= EVENT_LOG_LIMIT_BYTES:
+            # ponytail: one previous generation; two hooks rotating at once can drop one advisory
+            # generation — upgrade: rotate under the store lock if this feed gains a reader.
+            os.replace(path, path.with_name(path.name + ".1"))
+    except FileNotFoundError:
+        pass
     row = {"runtime": runtime, "native_id": native_id, "instance_id": instance_id,
            "event": event, "outcome": outcome}
     # A diagnostic feed is advisory; task/claim authority lives elsewhere.
     with path.open("a", encoding="utf-8") as out:
         os.chmod(path, 0o600)
         out.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def _start_prune(config):
+    """Start the daily archive of stopped instances in the background; the hook never waits."""
+    from continuity import prune_due, write_prune_marker
+    from continuity_store import now_iso
+    source = config.get("config_path")
+    if not config.get("auto_prune", True) or not source or not Path(source).is_file():
+        return
+    if not prune_due(config["state_dir"]):
+        return
+    write_prune_marker(config["state_dir"], {"started_at": now_iso()})
+    subprocess.Popen(
+        [sys.executable, "-B", str(Path(__file__).with_name("continuity.py")), "--config", source,
+         "prune", "--auto"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, close_fds=True)
 
 
 def _budget(config):
@@ -375,6 +401,11 @@ def handle(config, runtime, payload):
         patch["changed_paths"] = sorted(paths)[:100]
     store.checkpoint(iid, **patch)
     _record(config, runtime, native, iid, event, "observed")
+    if event == "SessionStart":
+        try:
+            _start_prune(config)
+        except OSError as exc:
+            _record(config, runtime, native, iid, event, "prune_start_failed_" + type(exc).__name__)
     capture_error = None
     if event in ("Stop", "PreCompact") and config.get("auto_capture") and payload.get("transcript_path"):
         try:

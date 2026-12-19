@@ -18,7 +18,7 @@ import tempfile
 import time
 import unicodedata
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,6 +27,9 @@ from typing import Any
 SCHEMA_VERSION = 1
 FRESHNESS_SECONDS = 30 * 60
 HEARTBEAT_WRITE_SECONDS = 30
+# Temporary files of an atomic write or lock handover; one this old outlived a killed writer.
+STALE_TEMPORARY_SECONDS = 60 * 60
+TEMPORARY_PATTERNS = (".state-*", ".notice-lock-*")
 
 
 class ContinuityError(Exception):
@@ -497,6 +500,108 @@ class ContinuityStore:
                 if claim.get("owner_instance_id") == instance_id:
                     del data["claims"][key]
             return copy.deepcopy(instance)
+
+    def stale_temporaries(self) -> list[Path]:
+        """Regular temporary files left by a writer that was killed before its own cleanup."""
+        cutoff = time.time() - STALE_TEMPORARY_SECONDS
+        found = []
+        for pattern in TEMPORARY_PATTERNS:
+            for path in self.root.glob(pattern):
+                try:
+                    info = path.lstat()
+                except FileNotFoundError:
+                    continue
+                if stat.S_ISREG(info.st_mode) and info.st_mtime < cutoff:
+                    found.append(path)
+        return sorted(found)
+
+    def _archive(self, rows: list[dict[str, Any]]) -> Path:
+        """Append rows to this month's archive and make them durable before state changes."""
+        folder = self.root / "archive"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        target = folder / f"instances-{datetime.now(timezone.utc):%Y-%m}.jsonl"
+        fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        stamp = now_iso()
+        with os.fdopen(fd, "a", encoding="utf-8") as out:
+            if not stat.S_ISREG(os.fstat(out.fileno()).st_mode):
+                raise ContinuityError("continuity archive is not a regular file")
+            for row in rows:
+                out.write(json.dumps({**row, "archived_at": stamp}, ensure_ascii=False, sort_keys=True) + "\n")
+            out.flush()
+            os.fsync(out.fileno())
+        return target
+
+    def prune(
+        self, keep: Callable[[], set[str]], *, days: int, unverified_days: int, dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Move long-inactive instances that have provably stopped acting to a monthly archive.
+
+        An instance stays while anything can still name it: a claim, a transfer, a remaining
+        instance's parent_id, or `keep()` (task owners and handoff offerers, read by the task
+        layer under the same lock its own ownership changes take). Liveness follows the task layer's orphan rule (`_may_still_work`): a dead or
+        reused PID has stopped; otherwise only `unverified_days` without activity counts, and a
+        verified live non-Codex process never does. Archived rows are appended and fsynced before
+        the state file is rewritten, so an interruption can duplicate a row but never lose one.
+        """
+        if any(isinstance(value, bool) or not isinstance(value, int) or value < 1
+               for value in (days, unverified_days)):
+            raise ContinuityError("prune thresholds must be positive whole days")
+        at = time.time()
+
+        def idle_days(row: Any) -> float | None:
+            seen = _aware_time(row.get("last_seen_at")) if isinstance(row, dict) else None
+            return None if seen is None else (at - seen.timestamp()) / 86400
+
+        # Observe processes outside the lock; a stopped process cannot restart under the same start
+        # time, and the transaction below drops any row whose last_seen_at moved meanwhile.
+        snapshot = self.read()
+        old = [(key, row) for key, row in snapshot["instances"].items()
+               if (idle := idle_days(row)) is not None and idle >= days]
+        evidence = process_evidence_many([(row.get("pid"), row.get("proc_start")) for _, row in old])
+        stopped = {}
+        for (key, row), observed in zip(old, evidence):
+            if observed["liveness"] == "alive" and row.get("runtime") != "codex":
+                continue
+            if observed["liveness"] != "dead" and idle_days(row) < unverified_days:
+                continue
+            stopped[key] = row.get("last_seen_at")
+        temporaries = self.stale_temporaries()
+        with self.transaction() as data:
+            named = set(keep())
+            named.update(claim.get("owner_instance_id") for claim in data["claims"].values()
+                         if isinstance(claim, dict))
+            for transfer in data["transfers"].values():
+                if isinstance(transfer, dict):
+                    named.update(value for value in transfer.values() if isinstance(value, str))
+            chosen = {key for key, seen in stopped.items() if key not in named
+                      and isinstance(data["instances"].get(key), dict)
+                      and data["instances"][key].get("last_seen_at") == seen}
+            while True:  # a remaining instance's parent stays, by instance or native ID
+                parents = {row.get("parent_id") for key, row in data["instances"].items()
+                           if key not in chosen and isinstance(row, dict) and row.get("parent_id")}
+                held = {key for key in chosen
+                        if key in parents or data["instances"][key].get("native_id") in parents}
+                if not held:
+                    break
+                chosen -= held
+            archive = None
+            if chosen and not dry_run:
+                archive = str(self._archive([data["instances"][key] for key in sorted(chosen)]))
+                for key in chosen:
+                    del data["instances"][key]
+            removed = []
+            if not dry_run:
+                for path in temporaries:
+                    try:
+                        path.unlink()
+                        removed.append(path.name)
+                    except FileNotFoundError:
+                        pass
+            remaining = len(data["instances"]) - (len(chosen) if dry_run else 0)
+        return {"dry_run": dry_run, "days": days, "unverified_days": unverified_days,
+                "inactive": len(old), "stopped": len(stopped), "archived": len(chosen),
+                "remaining": remaining, "archive": archive,
+                "stale_temporaries": [p.name for p in temporaries] if dry_run else removed}
 
     def status(self) -> dict[str, Any]:
         data = self.read()

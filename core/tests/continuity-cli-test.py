@@ -36,6 +36,28 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stderr)
         return json.loads(result.stdout if expected == 0 else result.stderr)
 
+    def test_prune_archives_closed_instance_but_keeps_task_owner(self):
+        owner = self.run_cli("register", "--runtime", "claude", "--session", "owner",
+                             "--cwd", str(self.root))
+        task = self.run_cli("checkpoint", "--instance", owner["instance_id"], "--title", "owned")
+        gone = self.run_cli("register", "--runtime", "claude", "--session", "gone",
+                            "--cwd", str(self.root))
+        state_file = self.root / "state" / "state.json"
+        state = json.loads(state_file.read_text())
+        for row in state["instances"].values():  # both stopped a while ago (no such process)
+            row.update(pid=2 ** 22 + 7, proc_start="Thu Jan  1 00:00:00 2026",
+                       last_seen_at="2026-01-01T00:00:00+00:00")
+        state_file.write_text(json.dumps(state))
+        preview = self.run_cli("prune", "--dry-run")
+        self.assertEqual((preview["archived"], preview["remaining"]), (1, 1))
+        self.assertEqual(set(json.loads(state_file.read_text())["instances"]),
+                         {owner["instance_id"], gone["instance_id"]})
+        result = self.run_cli("prune", "--auto")
+        self.assertEqual(result["archived"], 1)
+        self.assertEqual(set(json.loads(state_file.read_text())["instances"]), {owner["instance_id"]})
+        self.assertEqual(json.loads((self.root / "state" / "prune-last.json").read_text())["archived"], 1)
+        self.assertEqual(self.run_cli("tasks")[0]["task_id"], task["task_id"])
+
     def test_register_claim_close_dont_require_task_provider(self):
         del self.settings["handoff_dir"]
         self.save()

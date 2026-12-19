@@ -9,7 +9,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -440,6 +442,100 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(owner["instance_id"], state["claims"]["shared:service"]["owner_instance_id"])
         self.assertTrue(state["legacy_imports"])
         self.assertEqual(before, legacy.read_bytes())
+
+    # --- prune: archive stopped, long-inactive instances -------------------------------------
+
+    def _aged(self, native: str, days: float, pid: int | None = None, runtime: str = "codex",
+              **extra: object) -> str:
+        row = self.store.register(runtime, native, self.checkout)
+        stamp = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="seconds")
+        with self.store.transaction() as data:
+            data["instances"][row["instance_id"]].update(pid=pid, last_seen_at=stamp, **extra)
+        return row["instance_id"]
+
+    def _prune(self, liveness: dict[int, str], keep: set[str] = frozenset(), **kwargs: object) -> dict:
+        def observe(pairs):
+            return [{"liveness": liveness.get(pid, "unknown"), "proc_start": None, "reason": "test"}
+                    for pid, _ in pairs]
+        with patch("continuity_store.process_evidence_many", side_effect=observe):
+            return self.store.prune(lambda: set(keep), days=7, unverified_days=14, **kwargs)
+
+    def _archived(self) -> list[dict]:
+        rows = []
+        for path in sorted((self.root / "archive").glob("instances-*.jsonl")):
+            rows += [json.loads(line) for line in path.read_text().splitlines()]
+        return rows
+
+    def test_prune_archives_only_stopped_unreferenced_instances(self) -> None:
+        dead_old = self._aged("dead-old", 8, pid=901)
+        dead_recent = self._aged("dead-recent", 3, pid=902)
+        live_claude = self._aged("live-claude", 30, pid=903, runtime="claude")
+        live_codex_old = self._aged("live-codex-old", 15, pid=904)
+        live_codex_young = self._aged("live-codex-young", 10, pid=905)
+        unknown_old = self._aged("unknown-old", 15)
+        unknown_young = self._aged("unknown-young", 10)
+        owner = self._aged("task-owner", 30, pid=906)
+        result = self._prune({901: "dead", 902: "dead", 903: "alive", 904: "alive", 905: "alive",
+                              906: "dead"}, keep={owner})
+        left = set(self.store.read()["instances"])
+        archived = {row["instance_id"] for row in self._archived()}
+        self.assertEqual({dead_old, live_codex_old, unknown_old}, archived)
+        self.assertEqual({dead_recent, live_claude, live_codex_young, unknown_young, owner}, left)
+        self.assertEqual(3, result["archived"])
+        self.assertEqual(5, result["remaining"])
+        self.assertTrue(all(row.get("archived_at") for row in self._archived()))
+
+    def test_prune_keeps_claim_owners_and_parents_of_remaining_instances(self) -> None:
+        claimant = self._aged("claimant", 30, pid=911)
+        with self.store.transaction() as data:
+            data["claims"]["shared:x"] = {"owner_instance_id": claimant, "resource": "shared:x"}
+        parent = self._aged("parent-native", 30, pid=912)
+        self._aged("child", 1, pid=913, parent_id="parent-native")
+        self._prune({911: "dead", 912: "dead", 913: "alive"})
+        self.assertIn(claimant, self.store.read()["instances"])
+        self.assertIn(parent, self.store.read()["instances"])
+
+    def test_prune_dry_run_changes_nothing(self) -> None:
+        self._aged("dead-old", 8, pid=921)
+        stale = self.root / ".state-leftover"
+        stale.write_text("{}")
+        os.utime(stale, (time.time() - 7200, time.time() - 7200))
+        before = {p.name: p.read_bytes() for p in self.root.iterdir() if p.is_file()}
+        result = self._prune({921: "dead"}, dry_run=True)
+        self.assertEqual(1, result["archived"])
+        self.assertEqual([".state-leftover"], result["stale_temporaries"])
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.root.iterdir() if p.is_file()})
+        self.assertFalse((self.root / "archive").exists())
+
+    def test_prune_removes_only_old_temporaries(self) -> None:
+        self.register()
+        old, fresh = self.root / ".state-old", self.root / ".notice-lock-fresh"
+        other = self.root / "keep-me"
+        for path in (old, fresh, other):
+            path.write_text("x")
+        os.utime(old, (time.time() - 7200, time.time() - 7200))
+        os.utime(other, (time.time() - 7200, time.time() - 7200))
+        result = self._prune({})
+        self.assertEqual([".state-old"], result["stale_temporaries"])
+        self.assertFalse(old.exists())
+        self.assertTrue(fresh.exists() and other.exists())
+
+    def test_prune_keeps_instance_seen_again_during_observation(self) -> None:
+        moved = self._aged("moved", 30, pid=931)
+
+        def observe(pairs):
+            with self.store.transaction() as data:
+                data["instances"][moved]["last_seen_at"] = datetime.now(timezone.utc).isoformat()
+            return [{"liveness": "dead", "proc_start": None, "reason": "test"} for _ in pairs]
+        with patch("continuity_store.process_evidence_many", side_effect=observe):
+            result = self.store.prune(set, days=7, unverified_days=14)
+        self.assertEqual(0, result["archived"])
+        self.assertIn(moved, self.store.read()["instances"])
+
+    def test_prune_rejects_nonpositive_thresholds(self) -> None:
+        for days, unverified in ((0, 14), (7, 0), (True, 14)):
+            with self.subTest(days=days, unverified=unverified), self.assertRaises(ContinuityError):
+                self.store.prune(set, days=days, unverified_days=unverified)
 
     def test_unrelated_continuity_store_does_not_import_other_configured_state(self) -> None:
         legacy, config = self.legacy_claim_fixture()

@@ -12,9 +12,15 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
-from continuity_store import ContinuityError, ContinuityStore
+from continuity_store import ContinuityError, ContinuityStore, now_iso
+
+PRUNE_DAYS = 7
+PRUNE_INTERVAL_SECONDS = 24 * 60 * 60
+PRUNE_MARKER = "prune-last.json"
 
 
 def load_config(path=None):
@@ -27,6 +33,30 @@ def load_config(path=None):
     config.setdefault("state_dir", str(Path.home() / ".agent/continuity"))
     config["config_path"] = str(candidate)
     return config
+
+
+def prune_due(state_dir):
+    """Whether the daily automatic prune has not started within the interval."""
+    try:
+        return time.time() - (Path(state_dir) / PRUNE_MARKER).stat().st_mtime >= PRUNE_INTERVAL_SECONDS
+    except FileNotFoundError:
+        return True
+
+
+def write_prune_marker(state_dir, row):
+    """Whole-file marker: its mtime gates the next automatic prune, its body is the last result."""
+    folder = Path(state_dir)
+    folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd, name = tempfile.mkstemp(prefix=".prune-", dir=folder)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            json.dump(row, out, ensure_ascii=False)
+        os.replace(name, folder / PRUNE_MARKER)
+    finally:
+        try:
+            os.unlink(name)
+        except FileNotFoundError:
+            pass
 
 
 def project_root(cwd):
@@ -171,6 +201,10 @@ def main(argv=None):
     p.add_argument("--to-runtime", choices=("claude", "codex"))
     p.add_argument("--to-session")
     sub.add_parser("refresh")
+    p = sub.add_parser("prune", help="archive stopped instances inactive for --days")
+    p.add_argument("--days", type=int, default=PRUNE_DAYS)
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--auto", action="store_true", help="record the result as the daily prune marker")
     p = sub.add_parser("capture")
     p.add_argument("--runtime", choices=("claude", "codex"), required=True)
     p.add_argument("--session", required=True)
@@ -204,7 +238,7 @@ def main(argv=None):
             return 0
         from continuity_tasks import Tasks
         tasks = Tasks(config, store) if args.command in {
-            "tasks", "search", "checkpoint", "resolve", "handoff", "refresh"
+            "tasks", "search", "checkpoint", "resolve", "handoff", "refresh", "prune"
         } else None
         if args.command == "status":
             result = view(config, store, args.project)
@@ -244,6 +278,16 @@ def main(argv=None):
                 result = tasks.accept(args.instance, args.task)
         elif args.command == "refresh":
             result = tasks.refresh()
+        elif args.command == "prune":
+            try:
+                result = tasks.prune_instances(args.days, dry_run=args.dry_run)
+            except (ContinuityError, ValueError, OSError) as exc:
+                if args.auto:
+                    write_prune_marker(config["state_dir"], {"finished_at": now_iso(),
+                                                             "error": type(exc).__name__})
+                raise
+            if args.auto:
+                write_prune_marker(config["state_dir"], {"finished_at": now_iso(), **result})
         elif args.command == "capture":
             from continuity_capture import capture
             if args.instance:

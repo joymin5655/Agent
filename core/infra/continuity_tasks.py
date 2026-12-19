@@ -747,6 +747,22 @@ class Tasks:
             _atomic_json(self._task_path(task_id), task)
             return task
 
+    def prune_instances(self, days: int, *, dry_run: bool = False) -> dict[str, Any]:
+        """Archive stopped, long-inactive instances that no work item names as owner or offerer.
+
+        Every task record is read (completed ones too); an unreadable record stops the prune,
+        because the instances it names cannot be known."""
+        def named() -> set[str]:
+            ids = set()
+            for task in self._records():
+                ids.add(task["owner_instance_id"])
+                pending = task.get("pending_transfer") or {}
+                if isinstance(pending.get("offered_by"), str):
+                    ids.add(pending["offered_by"])
+            return ids
+        return self.store.prune(named, days=days, unverified_days=ORPHAN_INACTIVE_DAYS,
+                                dry_run=dry_run)
+
     def refresh(self) -> dict[str, Any]:
         """Explicitly regenerate the board from unchanged cards and metadata."""
         target = self.config.get("board_out")
