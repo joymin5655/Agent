@@ -518,10 +518,8 @@ class ContinuityStore:
     def _archive(self, rows: list[dict[str, Any]]) -> Path:
         """Append rows to this month's archive and make them durable before state changes."""
         folder = self.root / "archive"
-        new_folder = not folder.exists()
         folder.mkdir(mode=0o700, exist_ok=True)
         target = folder / f"instances-{datetime.now(timezone.utc):%Y-%m}.jsonl"
-        created = not target.exists()
         fd = os.open(target, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
         stamp = now_iso()
         with os.fdopen(fd, "a", encoding="utf-8") as out:
@@ -531,8 +529,9 @@ class ContinuityStore:
                 out.write(json.dumps({**row, "archived_at": stamp}, ensure_ascii=False, sort_keys=True) + "\n")
             out.flush()
             os.fsync(out.fileno())
-        # New directory entries (the folder, the file) must be durable before rows leave the state.
-        for parent in ([self.root] if new_folder else []) + ([folder] if created else []):
+        # The folder and file entries must be durable before rows leave the state; syncing both
+        # every run also covers an earlier run that stopped before its own sync.
+        for parent in (self.root, folder):
             parent_fd = os.open(parent, os.O_RDONLY)
             try:
                 os.fsync(parent_fd)

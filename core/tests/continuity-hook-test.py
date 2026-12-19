@@ -90,13 +90,21 @@ class HookTests(unittest.TestCase):
             due = real_due(folder)
             time.sleep(0.3)
             return due
+        errors = []
+
+        def start():
+            try:
+                _start_prune(self.config)
+            except Exception as error:  # surfaced below; a thread would swallow it
+                errors.append(error)
         with patch.object(continuity, "prune_due", side_effect=slow_due), \
                 patch("continuity_hook.subprocess.Popen") as popen:
-            threads = [threading.Thread(target=_start_prune, args=(self.config,)) for _ in range(2)]
+            threads = [threading.Thread(target=start) for _ in range(2)]
             for thread in threads:
                 thread.start()
             for thread in threads:
                 thread.join()
+        self.assertEqual(errors, [])
         self.assertEqual(popen.call_count, 1)
 
     def test_daily_prune_is_skipped_when_disabled_or_unconfigured(self):
