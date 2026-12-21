@@ -40,7 +40,7 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _text(value: Any, name: str, *, limit: int = 1000) -> str:
+def _text(value: object, name: str, *, limit: int = 1000) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
         raise ContinuityError(f"{name} must be a nonempty string (at most {limit} characters)")
     if any(ord(c) < 32 for c in value):
@@ -48,7 +48,7 @@ def _text(value: Any, name: str, *, limit: int = 1000) -> str:
     return value.strip()
 
 
-def _path(value: Any, name: str) -> str:
+def _path(value: object, name: str) -> str:
     return str(Path(_text(str(value), name, limit=8192)).expanduser().resolve())
 
 
@@ -108,7 +108,7 @@ def process_evidence(pid: int | None, expected_start: str | None = None) -> dict
     }
 
 
-def _aware_time(value: Any) -> datetime | None:
+def _aware_time(value: object) -> datetime | None:
     """Timezone-aware ISO timestamp, or None when it cannot be compared safely."""
     if not isinstance(value, str):
         return None
@@ -388,7 +388,7 @@ class ContinuityStore:
         data["instances"][instance_id] = current
         return copy.deepcopy(current)
 
-    def checkpoint(self, instance_id: str, **patch: Any) -> dict[str, Any]:
+    def checkpoint(self, instance_id: str, **patch: object) -> dict[str, Any]:
         allowed = {"intent", "summary", "next_action", "changed_paths", "turn_state", "task_id", "evidence"}
         if set(patch) - allowed:
             raise ContinuityError("checkpoint cannot change session identity or ownership")
@@ -556,7 +556,7 @@ class ContinuityStore:
             raise ContinuityError("prune thresholds must be positive whole days")
         at = time.time()
 
-        def idle_days(row: Any) -> float | None:
+        def idle_days(row: object) -> float | None:
             seen = _aware_time(row.get("last_seen_at")) if isinstance(row, dict) else None
             return None if seen is None else (at - seen.timestamp()) / 86400
 

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import AbstractContextManager
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -29,7 +30,7 @@ class PerformanceTests(unittest.TestCase):
         self.checkout.mkdir()
         self.at = datetime(2026, 11, 15, tzinfo=timezone.utc).timestamp()
 
-    def clock(self, seconds: int):
+    def clock(self, seconds: int) -> AbstractContextManager[object]:
         return patch("continuity_store.now_iso", return_value=datetime.fromtimestamp(
             self.at + seconds, timezone.utc).isoformat(timespec="seconds"))
 
@@ -43,7 +44,7 @@ class PerformanceTests(unittest.TestCase):
         if pid == 9002:
             raise PermissionError()
 
-    def ps(self, command, **kwargs):
+    def ps(self, command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         if "pid=,lstart=" in command:
             output = f" 41 {START}\n 42 {START}\n"
         else:
@@ -91,7 +92,8 @@ class PerformanceTests(unittest.TestCase):
         pairs = [(41, START), (42, None), (9001, START), (9002, START), (None, None)]
         for failure in failures:
             with self.subTest(failure=failure), patch.object(backend.os, "kill", side_effect=self.kill):
-                def run(command, failure=failure, **kwargs):
+                def run(command: list[str], failure: Exception | subprocess.CompletedProcess[str] = failure,
+                        **kwargs: object) -> subprocess.CompletedProcess[str]:
                     if "pid=,lstart=" in command:
                         if isinstance(failure, Exception):
                             raise failure

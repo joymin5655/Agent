@@ -56,7 +56,7 @@ class RecoveryError(SyncError):
     """Interrupted or conflicting state needs attention; do not promise rollback."""
 
 
-def _hash(value: Any) -> str:
+def _hash(value: object) -> str:
     data = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(data.encode()).hexdigest()
 
@@ -94,7 +94,7 @@ def fingerprint(path: str | Path) -> str:
     return "sha256:" + digest.hexdigest()
 
 
-def _absolute(value: Any, field: str, *, anchor: bool = False) -> str:
+def _absolute(value: object, field: str, *, anchor: bool = False) -> str:
     if not isinstance(value, str) or not value or not Path(value).is_absolute():
         raise SyncError(f"{field} must be an absolute path")
     path = Path(value)
@@ -891,7 +891,7 @@ def _atomic_json(path: Path, data: dict[str, Any]) -> None:
             os.unlink(temporary)
 
 
-def _read_json(path: Path) -> Any:
+def _read_json(path: Path) -> object:
     if path.is_symlink():
         raise SyncError(f"state file cannot be a symlink: {path.name}")
     try:
@@ -938,7 +938,7 @@ def _lock(config: dict[str, Any], *, write: bool) -> Iterator[None]:
         os.close(fd)
 
 
-def _validate_manifest(data: Any, config: dict[str, Any]) -> dict[str, Any]:
+def _validate_manifest(data: object, config: dict[str, Any]) -> dict[str, Any]:
     if (not isinstance(data, dict) or data.get("version") not in {1, MANIFEST_VERSION}
             or data.get("skills_dir") != config["skills_dir"] or not isinstance(data.get("skills"), dict)):
         raise SyncError("manifest does not match this workflow installation")
@@ -1140,7 +1140,7 @@ def _stage(config: dict[str, Any], render: dict[str, Any]) -> dict[str, Any]:
             shutil.rmtree(temporary)
 
 
-def _pointer(target: Path, generation: str, *, expected: Any = _UNSPECIFIED) -> None:
+def _pointer(target: Path, generation: str, *, expected: object = _UNSPECIFIED) -> None:
     temporary = target.parent / (".workflow-link-" + uuid.uuid4().hex)
     try:
         temporary.symlink_to(generation, target_is_directory=True)
@@ -1205,7 +1205,7 @@ def _native_rename(first: Path, second: Path, *, swap: bool) -> None:
         raise OSError(code, os.strerror(code))
 
 
-def _matches_after(target: Path, after: Any) -> bool:
+def _matches_after(target: Path, after: object) -> bool:
     if isinstance(after, dict):
         observed = target.lstat() if os.path.lexists(target) else None
         return (observed is not None and stat.S_ISDIR(observed.st_mode)
@@ -1343,7 +1343,7 @@ def _restore(config: dict[str, Any], snapshot: dict[str, Any]) -> None:
             target.unlink()
 
 
-def _snapshot(config: dict[str, Any], backup_value: Any) -> dict[str, Any]:
+def _snapshot(config: dict[str, Any], backup_value: object) -> dict[str, Any]:
     if not isinstance(backup_value, str):
         raise RecoveryError("invalid workflow backup path")
     backup = Path(backup_value)

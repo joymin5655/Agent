@@ -97,7 +97,7 @@ def mask_text(text: str, config: dict[str, Any] | None = None) -> str:
     return _masker(config or {})(text)
 
 
-def _text(content: Any) -> str:
+def _text(content: object) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
@@ -321,7 +321,7 @@ def _atomic(path: Path, body: str) -> None:
             os.unlink(temp)
 
 
-def _start_date(value: Any) -> datetime:
+def _start_date(value: object) -> datetime:
     try:
         result = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
         return result.replace(tzinfo=timezone.utc) if result.tzinfo is None else result

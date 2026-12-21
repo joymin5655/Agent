@@ -35,7 +35,7 @@ def digest(value: bytes) -> str:
     return hashlib.sha256(value).hexdigest()
 
 
-def jbytes(value: Any) -> bytes:
+def jbytes(value: object) -> bytes:
     return (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode()
 
 
@@ -57,12 +57,12 @@ def read(path: Path) -> bytes | None:
     return path.read_bytes()
 
 
-def json_read(path: Path, fallback: Any = None) -> Any:
+def json_read(path: Path, fallback: object = None) -> object:
     body = read(path)
     return json.loads(body) if body is not None else fallback
 
 
-def _relative(value: Any) -> str:
+def _relative(value: object) -> str:
     if not isinstance(value, str) or not value:
         raise InstallError("invalid snapshot path")
     path = PurePosixPath(value)
@@ -71,7 +71,7 @@ def _relative(value: Any) -> str:
     return value
 
 
-def _rows(rows: Any) -> list[dict[str, Any]]:
+def _rows(rows: object) -> list[dict[str, Any]]:
     if not isinstance(rows, list):
         raise InstallError("snapshot inventory must be a list")
     names: dict[str, str] = {}

@@ -253,7 +253,7 @@ class CacheTest(unittest.TestCase):
             "---\ncwd: " + json.dumps(str(candidate)) + "\n---\n")
         run = subprocess.run
 
-        def changing_run(*args, **kwargs):
+        def changing_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
             result = run(*args, **kwargs)
             candidate.mkdir()
             return result
@@ -274,12 +274,12 @@ class CacheTest(unittest.TestCase):
         signature = self.tasks._adapter_signature
         signatures = 0
 
-        def changing_run(command, *args, **kwargs):
+        def changing_run(command: list[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
             if command[:2] == [sys.executable, str(self.adapter)]:
                 candidate.rmdir()
             return run(command, *args, **kwargs)
 
-        def restoring_signature(*args, **kwargs):
+        def restoring_signature(*args: object, **kwargs: object) -> object:
             nonlocal signatures
             signatures += 1
             if signatures == 2:
@@ -484,7 +484,8 @@ class CacheTest(unittest.TestCase):
                 filename.write_text(content)
                 initial = filename.stat()
 
-                def changing_run(command, *args, partial=partial, initial=initial, **kwargs):
+                def changing_run(command: list[str], *args: object, partial: str = partial,
+                        initial: os.stat_result = initial, **kwargs: object) -> subprocess.CompletedProcess[str]:
                     if command[:2] != [sys.executable, str(self.adapter)]:
                         return run(command, *args, **kwargs)
                     filename.write_text(partial)
@@ -512,7 +513,7 @@ class CacheTest(unittest.TestCase):
         blocked.write_text(json.dumps({"sessionId": "unreadable", "pid": os.getpid()}))
         real_open = os.open
 
-        def guarded_open(path, *args, **kwargs):
+        def guarded_open(path: str | os.PathLike[str], *args: object, **kwargs: object) -> int:
             if Path(path) == blocked:
                 raise PermissionError("fixture unreadable registry")
             return real_open(path, *args, **kwargs)
@@ -636,7 +637,7 @@ class CacheTest(unittest.TestCase):
             self.tasks._adapter(cache_write=True)
         realpath = os.path.realpath
 
-        def localtime_target(path, *args, **kwargs):
+        def localtime_target(path: str, *args: object, **kwargs: object) -> str:
             if os.fspath(path) == "/etc/localtime":
                 return "/fixture/another-zone"
             return realpath(path, *args, **kwargs)
@@ -657,7 +658,7 @@ class CacheTest(unittest.TestCase):
         read_text = Path.read_text
         reads = []
 
-        def counted_read(path, *args, **kwargs):
+        def counted_read(path: Path, *args: object, **kwargs: object) -> str:
             if path == filename:
                 reads.append(path)
             return read_text(path, *args, **kwargs)
@@ -791,7 +792,7 @@ class RealAdapterCacheTest(unittest.TestCase):
         initial = self.registry.stat()
         run = subprocess.run
 
-        def changing_run(command, *args, **kwargs):
+        def changing_run(command: list[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
             if command[:2] != [self.node, str(self.adapter)]:
                 return run(command, *args, **kwargs)
             self.registry.write_bytes(b"")

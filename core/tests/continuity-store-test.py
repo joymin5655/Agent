@@ -144,7 +144,7 @@ class StoreTests(unittest.TestCase):
             (None, later, "unknown"), ("invalid", later, "unknown"),
             (old, "invalid", "unknown"), (old, "", "unknown"),
         ):
-            def ps(command, **kwargs):
+            def ps(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
                 prefix = "123 " if "pid=,lstart=" in command else ""
                 return subprocess.CompletedProcess(command, 0, prefix + observed if observed else "", "")
             with self.subTest(expected=expected, observed=observed), patch(
@@ -454,7 +454,7 @@ class StoreTests(unittest.TestCase):
         return row["instance_id"]
 
     def _prune(self, liveness: dict[int, str], keep: set[str] = frozenset(), **kwargs: object) -> dict:
-        def observe(pairs):
+        def observe(pairs: list[tuple[int | None, str | None]]) -> list[dict[str, object]]:
             return [{"liveness": liveness.get(pid, "unknown"), "proc_start": None, "reason": "test"}
                     for pid, _ in pairs]
         with patch("continuity_store.process_evidence_many", side_effect=observe):
@@ -523,7 +523,7 @@ class StoreTests(unittest.TestCase):
     def test_prune_keeps_instance_seen_again_during_observation(self) -> None:
         moved = self._aged("moved", 30, pid=931)
 
-        def observe(pairs):
+        def observe(pairs: list[tuple[int | None, str | None]]) -> list[dict[str, object]]:
             with self.store.transaction() as data:
                 data["instances"][moved]["last_seen_at"] = datetime.now(timezone.utc).isoformat()
             return [{"liveness": "dead", "proc_start": None, "reason": "test"} for _ in pairs]
@@ -536,7 +536,7 @@ class StoreTests(unittest.TestCase):
         late_owner = self._aged("late-owner", 30, pid=941)
         owners: set[str] = set()
 
-        def observe(pairs):  # a task names this instance after the unlocked snapshot was taken
+        def observe(pairs: list[tuple[int | None, str | None]]) -> list[dict[str, object]]:  # a task names this instance after the unlocked snapshot was taken
             owners.add(late_owner)
             return [{"liveness": "dead", "proc_start": None, "reason": "test"} for _ in pairs]
         with patch("continuity_store.process_evidence_many", side_effect=observe):

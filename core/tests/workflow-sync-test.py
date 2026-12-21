@@ -16,11 +16,13 @@ import sys
 import tempfile
 import unittest
 import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import unquote
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "adapters/codex/workflow_sync.py"
@@ -31,7 +33,7 @@ spec.loader.exec_module(workflow)
 
 
 class WorkflowSyncTest(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name).resolve()
@@ -52,26 +54,26 @@ class WorkflowSyncTest(unittest.TestCase):
                         "package_root": str(self.base / "harness")}],
         }
 
-    def target(self, name="demo"):
+    def target(self, name: str = "demo") -> Path:
         return Path(self.config["skills_dir"]) / name
 
-    def run_mode(self, mode="sync", **kwargs):
+    def run_mode(self, mode: str = "sync", **kwargs: object) -> dict[str, object]:
         return workflow.run(self.config, mode=mode, **kwargs)
 
-    def approve(self, name="demo"):
+    def approve(self, name: str = "demo") -> object:
         held = next(item for item in self.run_mode("check")["held"] if item["name"] == name)
         evidence = self.base / "review.txt"
         evidence.write_text("Compared canonical procedure and native adaptation.\n")
         return workflow.review(self.config, skill=name, source_hash=held["source_hash"],
                                override_hash=held["override_hash"], evidence=evidence)
 
-    def adapted(self):
+    def adapted(self) -> Path:
         override = self.base / "override.md"
         override.write_text("Use ${SKILL_ROOT}/references/guide.md; source ${SKILL_SOURCE}.\n")
         self.config["skills"][0]["body_override"] = str(override)
         return override
 
-    def legacy_install(self):
+    def legacy_install(self) -> object:
         config = workflow.load_config(self.config)
         render = workflow._legacy_render(config["skills"][0], config)
         with workflow._lock(config, write=True):
@@ -81,7 +83,7 @@ class WorkflowSyncTest(unittest.TestCase):
                                   {"version": 1, "skills_dir": config["skills_dir"], "skills": {"demo": entry}})
         return entry
 
-    def test_new_override_needs_review_and_approval_does_not_publish(self):
+    def test_new_override_needs_review_and_approval_does_not_publish(self) -> None:
         self.adapted()
         result = self.run_mode()
         self.assertEqual(result["status"], "review_required")
@@ -100,7 +102,7 @@ class WorkflowSyncTest(unittest.TestCase):
         import hashlib
         self.assertEqual(installed["manifest_hash"], hashlib.sha256(manifest_path.read_bytes()).hexdigest())
 
-    def test_changed_override_is_held_while_ordinary_skill_updates(self):
+    def test_changed_override_is_held_while_ordinary_skill_updates(self) -> None:
         override = self.adapted()
         ordinary = self.source.parent / "ordinary"
         ordinary.mkdir()
@@ -127,7 +129,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual(self.run_mode()["status"], "updated")
         self.assertIn("Changed native procedure.", (self.target() / "SKILL.md").read_text())
 
-    def test_review_refuses_stale_hashes_without_changing_state(self):
+    def test_review_refuses_stale_hashes_without_changing_state(self) -> None:
         override = self.adapted()
         held = self.run_mode("check")["held"][0]
         evidence = self.base / "review.txt"
@@ -139,7 +141,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual(result["status"], "error")
         self.assertEqual(workflow.fingerprint(self.base), before)
 
-    def test_deleted_dynamic_adapted_source_is_held_not_removed(self):
+    def test_deleted_dynamic_adapted_source_is_held_not_removed(self) -> None:
         self.adapted()
         self.dynamic_roots()
         self.approve()
@@ -152,7 +154,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual(result["removed"], [])
         self.assertEqual(os.readlink(self.target()), before)
 
-    def test_review_required_cli_and_hook_have_distinct_exit_contracts(self):
+    def test_review_required_cli_and_hook_have_distinct_exit_contracts(self) -> None:
         self.adapted()
         config_path = self.base / "config.json"
         config_path.write_text(json.dumps(self.config))
@@ -164,7 +166,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual(hook.returncode, 0, hook.stderr)
         self.assertIn("demo", json.loads(hook.stdout)["hookSpecificOutput"]["additionalContext"])
 
-    def test_matching_v1_install_is_promoted_without_inventing_review(self):
+    def test_matching_v1_install_is_promoted_without_inventing_review(self) -> None:
         self.adapted()
         legacy = self.legacy_install()
         result = self.run_mode()
@@ -178,7 +180,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertTrue(held["last_good_content_verified"])
         self.assertEqual((self.target() / "references/guide.md").read_text(), "Original reference.\n")
 
-    def test_legacy_noop_migrates_manifest_without_republishing_pointers(self):
+    def test_legacy_noop_migrates_manifest_without_republishing_pointers(self) -> None:
         self.legacy_install()
         before = os.readlink(self.target())
         checked = self.run_mode("check")
@@ -193,7 +195,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual(self.run_mode()["status"], "current")
         self.assertFalse(self.run_mode()["committed"])
 
-    def test_recover_without_pending_never_undoes_previous_success(self):
+    def test_recover_without_pending_never_undoes_previous_success(self) -> None:
         self.run_mode()
         before = workflow.fingerprint(self.base / "state")
         pointer = os.readlink(self.target())
@@ -204,7 +206,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual(os.readlink(self.target()), pointer)
         self.assertEqual(workflow.fingerprint(self.base / "state"), before)
 
-    def test_new_publication_uses_schema_rejected_by_legacy_reader(self):
+    def test_new_publication_uses_schema_rejected_by_legacy_reader(self) -> None:
         self.adapted()
         self.approve()
         self.run_mode()
@@ -218,7 +220,7 @@ class WorkflowSyncTest(unittest.TestCase):
             self.assertIn("manifest does not match", " ".join(result["errors"]))
             self.assertEqual(workflow.fingerprint(self.base / "state"), before)
 
-    def test_package_binding_change_requires_review_without_republishing(self):
+    def test_package_binding_change_requires_review_without_republishing(self) -> None:
         self.adapted()
         self.approve()
         self.run_mode()
@@ -235,7 +237,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.approve()
         self.assertEqual(self.run_mode()["status"], "updated")
 
-    def test_harness_binding_change_requires_review_without_republishing(self):
+    def test_harness_binding_change_requires_review_without_republishing(self) -> None:
         override = self.adapted()
         override.write_text("Run ${AGENT_HARNESS_ROOT}/helper.\n")
         self.approve()
@@ -251,7 +253,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual(os.readlink(self.target()), before)
         self.assertEqual((self.target() / "SKILL.md").read_text(), before_text)
 
-    def test_rollback_restores_exact_legacy_snapshot_and_requires_forward_migration(self):
+    def test_rollback_restores_exact_legacy_snapshot_and_requires_forward_migration(self) -> None:
         self.legacy_install()
         before = os.readlink(self.target())
         manifest_path = self.base / "state/manifest.json"
@@ -265,7 +267,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.run_mode()
         self.assertEqual(json.loads(manifest_path.read_text())["version"], 2)
 
-    def test_interrupted_legacy_rollback_resumes_after_exact_snapshot_restore(self):
+    def test_interrupted_legacy_rollback_resumes_after_exact_snapshot_restore(self) -> None:
         self.legacy_install()
         before = os.readlink(self.target())
         manifest_path = self.base / "state/manifest.json"
@@ -274,7 +276,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.run_mode()
         write_manifest = workflow._write_manifest
 
-        def stop_after_restore(config, data):
+        def stop_after_restore(config: dict[str, object], data: dict[str, object]) -> NoReturn:
             write_manifest(config, data)
             raise OSError("interrupted after legacy restore was published")
 
@@ -286,7 +288,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual(manifest_path.read_bytes(), before_bytes)
         self.assertFalse((self.base / "state/pending.json").exists())
 
-    def test_changed_v1_install_cannot_claim_preserved_resource_bytes(self):
+    def test_changed_v1_install_cannot_claim_preserved_resource_bytes(self) -> None:
         self.adapted()
         self.legacy_install()
         old_pointer = os.readlink(self.target())
@@ -304,7 +306,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.approve()
         self.assertEqual(self.run_mode()["status"], "updated")
 
-    def test_adapted_binary_executable_and_internal_symlink_resources_are_frozen(self):
+    def test_adapted_binary_executable_and_internal_symlink_resources_are_frozen(self) -> None:
         self.adapted()
         script = self.source / "tool.bin"
         script.write_bytes(b"original\x00\xff")
@@ -319,7 +321,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual((self.target() / "alias.bin").read_bytes(), b"original\x00\xff")
         self.assertTrue((self.target() / "tool.bin").stat().st_mode & 0o111)
 
-    def test_modified_reviewed_bundle_is_an_ownership_conflict(self):
+    def test_modified_reviewed_bundle_is_an_ownership_conflict(self) -> None:
         self.adapted()
         self.approve()
         self.run_mode()
@@ -331,7 +333,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertIn("reviewed resource bundle changed", " ".join(result["conflicts"]))
         self.assertEqual(reference.read_text(), "Unowned manual edit.\n")
 
-    def test_external_resource_alias_is_reported_and_not_implicitly_imported(self):
+    def test_external_resource_alias_is_reported_and_not_implicitly_imported(self) -> None:
         self.adapted()
         outside = self.base / "outside.txt"
         outside.write_text("Do not silently import this external file.\n")
@@ -354,7 +356,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual(self.run_mode()["status"], "updated")
         self.assertEqual((self.target() / "external.txt").read_text(), "Explicitly supplied replacement.\n")
 
-    def test_partial_held_commit_rollback_restores_other_skill_and_keeps_reviewed_one(self):
+    def test_partial_held_commit_rollback_restores_other_skill_and_keeps_reviewed_one(self) -> None:
         self.adapted()
         ordinary = self.source.parent / "ordinary"
         ordinary.mkdir()
@@ -373,7 +375,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual({name: os.readlink(self.target(name)) for name in original}, original)
         self.assertEqual(self.run_mode("check")["status"], "review_required")
 
-    def test_review_store_survives_publication_rollback_without_claiming_source_pin(self):
+    def test_review_store_survives_publication_rollback_without_claiming_source_pin(self) -> None:
         override = self.adapted()
         self.approve()
         self.run_mode()
@@ -385,7 +387,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual(self.run_mode()["status"], "updated")
         self.assertIn("Second reviewed", (self.target() / "SKILL.md").read_text())
 
-    def test_removing_override_does_not_silently_reenable_canonical_host_tools(self):
+    def test_removing_override_does_not_silently_reenable_canonical_host_tools(self) -> None:
         self.adapted()
         self.approve()
         self.run_mode()
@@ -396,7 +398,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual(result["held"][0]["reason"], "adaptation_removed")
         self.assertEqual(os.readlink(self.target()), before)
 
-    def test_managed_mutators_take_install_lock_before_skill_lock(self):
+    def test_managed_mutators_take_install_lock_before_skill_lock(self) -> None:
         home = self.base / "codex"
         home.mkdir()
         (home / "agent-harness-installation.json").write_text("{}")
@@ -405,20 +407,20 @@ class WorkflowSyncTest(unittest.TestCase):
         events = []
 
         @contextmanager
-        def installation_lock(path):
+        def installation_lock(path: str) -> Iterator[int]:
             self.assertEqual(path, str(home))
             events.append("install_enter")
             yield 123
             events.append("install_exit")
 
-        def preflight(path, **kwargs):
+        def preflight(path: str, **kwargs: object) -> None:
             self.assertEqual(kwargs["installation_id"], "fixture-owner")
             events.append("preflight")
 
         real_lock = workflow._lock
 
         @contextmanager
-        def skill_lock(config, *, write):
+        def skill_lock(config: object, *, write: bool) -> Iterator[None]:
             events.append("skill_enter")
             with real_lock(config, write=write):
                 yield
@@ -433,7 +435,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertEqual(events[-1], "install_exit")
         self.assertGreater(events.index("skill_enter"), events.index("preflight"))
 
-    def test_invalid_managed_receipt_blocks_sync_before_skill_writes(self):
+    def test_invalid_managed_receipt_blocks_sync_before_skill_writes(self) -> None:
         home = self.base / "codex"
         home.mkdir()
         (home / "agent-harness-installation.json").write_text("{}")
@@ -443,7 +445,7 @@ class WorkflowSyncTest(unittest.TestCase):
         self.assertFalse(self.target().exists())
         self.assertFalse((self.base / "state/manifest.json").exists())
 
-    def test_first_install_waits_for_owner_publication_before_skill_writes(self):
+    def test_first_install_waits_for_owner_publication_before_skill_writes(self) -> None:
         home = self.base / "codex"
         home.mkdir()
         self.config["codex_home"] = str(home)
@@ -507,7 +509,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                     child.kill()
                 child.communicate(timeout=5)
 
-    def test_corrupt_provenance_is_reported_without_a_native_traceback(self):
+    def test_corrupt_provenance_is_reported_without_a_native_traceback(self) -> None:
         self.run_mode()
         path = self.base / "state/manifest.json"
         manifest = json.loads(path.read_text())
@@ -517,7 +519,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(result["status"], "error")
         self.assertIn("provenance", " ".join(result["errors"]))
 
-    def test_retargeted_adapted_alias_is_held_until_its_new_origin_is_reviewed(self):
+    def test_retargeted_adapted_alias_is_held_until_its_new_origin_is_reviewed(self) -> None:
         self.adapted()
         self.dynamic_roots()
         original = self.source
@@ -540,7 +542,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(self.run_mode()["status"], "updated")
         self.assertNotEqual(os.readlink(self.target("alias")), before)
 
-    def test_broken_adapted_alias_does_not_block_unaffected_skill_updates(self):
+    def test_broken_adapted_alias_does_not_block_unaffected_skill_updates(self) -> None:
         self.dynamic_roots()
         alias = self.source.parent / "alias"
         replacement = self.base / "replacement"
@@ -562,7 +564,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(result["held"][0]["reason"], "source_unavailable")
         self.assertIn("Unblocked.", (self.target() / "SKILL.md").read_text())
 
-    def test_review_rechecks_static_alias_origin_inside_its_lock(self):
+    def test_review_rechecks_static_alias_origin_inside_its_lock(self) -> None:
         self.adapted()
         alias = self.base / "source-alias"
         alias.symlink_to(self.source, target_is_directory=True)
@@ -576,7 +578,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         real_lock = workflow._lock
 
         @contextmanager
-        def retarget_before_lock(config, *, write):
+        def retarget_before_lock(config: object, *, write: bool) -> Iterator[None]:
             if write:
                 alias.unlink()
                 alias.symlink_to(replacement, target_is_directory=True)
@@ -590,13 +592,13 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertFalse((self.base / "state/reviews.json").exists())
         self.assertFalse(self.target().exists())
 
-    def test_recovery_rejects_a_transaction_identity_mismatch(self):
+    def test_recovery_rejects_a_transaction_identity_mismatch(self) -> None:
         self.run_mode()
         with (self.source / "SKILL.md").open("a") as stream:
             stream.write("Second generation.\n")
         real_atomic = workflow._atomic_json
 
-        def interrupt_after_manifest(path, data):
+        def interrupt_after_manifest(path: Path, data: dict[str, object]) -> None:
             real_atomic(path, data)
             if path.name == "manifest.json":
                 raise KeyboardInterrupt("Simulated process interruption after publication")
@@ -616,14 +618,14 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(os.readlink(self.target()), before)
         self.assertTrue(pending.exists())
 
-    def test_source_edit_between_render_and_snapshot_never_claims_current(self):
+    def test_source_edit_between_render_and_snapshot_never_claims_current(self) -> None:
         override = self.adapted()
         self.approve()
         self.run_mode()
         before = os.readlink(self.target())
         real_inputs = workflow._adapted_inputs
 
-        def mutate_after_capture(item, config):
+        def mutate_after_capture(item: object, config: object) -> object:
             result = real_inputs(item, config)
             override.write_text("Concurrent unreviewed replacement.\n")
             return result
@@ -634,7 +636,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(result["held"][0]["reason"], "source_unavailable")
         self.assertEqual(os.readlink(self.target()), before)
 
-    def test_rollback_rejects_tampered_inactive_reviewed_bundle_before_publication(self):
+    def test_rollback_rejects_tampered_inactive_reviewed_bundle_before_publication(self) -> None:
         override = self.adapted()
         self.approve()
         self.run_mode()
@@ -652,7 +654,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(os.readlink(self.target()), before)
         self.assertEqual((self.base / "state/manifest.json").read_bytes(), manifest_before)
 
-    def test_rollback_recovery_rejects_tampered_inactive_reviewed_bundle(self):
+    def test_rollback_recovery_rejects_tampered_inactive_reviewed_bundle(self) -> None:
         override = self.adapted()
         self.approve()
         self.run_mode()
@@ -671,7 +673,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(os.readlink(self.target()), before)
         self.assertTrue((self.base / "state/pending.json").exists())
 
-    def test_escaped_source_origin_links_open_the_frozen_reviewed_resource(self):
+    def test_escaped_source_origin_links_open_the_frozen_reviewed_resource(self) -> None:
         for label in ["package%source", "package#source", "package space", "package한국%# space"]:
             with self.subTest(label=label):
                 case = self.base / label
@@ -702,13 +704,13 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                 self.assertEqual(workflow.run(config, "sync")["status"], "review_required")
                 self.assertEqual(target.read_text(), "Reviewed resource.\n")
 
-    def test_config_replaced_while_waiting_for_install_lock_is_not_published(self):
+    def test_config_replaced_while_waiting_for_install_lock_is_not_published(self) -> None:
         self.config["skills"][0]["prefix"] = "OLD configuration prefix."
         path = self.base / "workflow.json"
         path.write_text(json.dumps(self.config))
 
         @contextmanager
-        def replace_config_on_lock(config, *, write):
+        def replace_config_on_lock(config: object, *, write: bool) -> Iterator[None]:
             current = json.loads(path.read_text())
             current["skills"][0]["prefix"] = "NEW configuration prefix."
             path.write_text(json.dumps(current))
@@ -721,13 +723,13 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertFalse(self.target().exists())
         self.assertIn("NEW configuration", path.read_text())
 
-    def test_check_and_dry_run_do_not_create_any_install_state(self):
+    def test_check_and_dry_run_do_not_create_any_install_state(self) -> None:
         before = workflow.fingerprint(self.base)
         self.assertEqual(self.run_mode("check")["status"], "outdated")
         self.assertEqual(self.run_mode(dry_run=True)["status"], "outdated")
         self.assertEqual(workflow.fingerprint(self.base), before)
 
-    def test_package_roots_frontmatter_and_resources(self):
+    def test_package_roots_frontmatter_and_resources(self) -> None:
         result = self.run_mode()
         self.assertEqual(result["status"], "updated")
         text = (self.target() / "SKILL.md").read_text()
@@ -741,7 +743,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertIn("source_hash", manifest["skills"]["demo"])
         self.assertIn("render_hash", manifest["skills"]["demo"])
 
-    def test_core_and_extras_have_distinct_package_roots(self):
+    def test_core_and_extras_have_distinct_package_roots(self) -> None:
         extra = self.base / "harness/extras/skills/extra"
         extra.mkdir(parents=True)
         (extra / "SKILL.md").write_text(
@@ -754,7 +756,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertIn(str(self.base / "harness/extras/scripts/helper.sh"),
                       (self.target("extra") / "SKILL.md").read_text())
 
-    def test_second_sync_is_byte_identical_and_source_edit_refreshes(self):
+    def test_second_sync_is_byte_identical_and_source_edit_refreshes(self) -> None:
         self.run_mode()
         before = workflow.fingerprint(self.base / "state")
         link = os.readlink(self.target())
@@ -767,7 +769,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertNotEqual(link, os.readlink(self.target()))
         self.assertIn("New source instruction.", (self.target() / "SKILL.md").read_text())
 
-    def test_user_directory_is_never_overwritten(self):
+    def test_user_directory_is_never_overwritten(self) -> None:
         self.target().mkdir(parents=True)
         (self.target() / "mine.txt").write_text("Keep this.")
         before = workflow.fingerprint(self.target())
@@ -775,7 +777,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(workflow.fingerprint(self.target()), before)
         self.assertFalse((self.base / "state/manifest.json").exists())
 
-    def test_unknown_target_symlink_is_not_followed(self):
+    def test_unknown_target_symlink_is_not_followed(self) -> None:
         outside = self.base / "outside"
         outside.mkdir()
         (outside / "SKILL.md").write_text("Unrelated.")
@@ -786,7 +788,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(workflow.fingerprint(outside), before)
         self.assertEqual(self.target().resolve(), outside)
 
-    def test_adoption_requires_exact_fingerprint_and_rollback_restores_original(self):
+    def test_adoption_requires_exact_fingerprint_and_rollback_restores_original(self) -> None:
         self.target().parent.mkdir()
         self.target().symlink_to(self.source, target_is_directory=True)
         original = workflow.fingerprint(self.target())
@@ -798,14 +800,14 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(self.run_mode("rollback")["status"], "rolled_back")
         self.assertEqual(workflow.fingerprint(self.target()), original)
 
-    def test_manually_edited_managed_generation_is_preserved(self):
+    def test_manually_edited_managed_generation_is_preserved(self) -> None:
         self.run_mode()
         (self.target() / "SKILL.md").write_text("User edit.\n")
         before = workflow.fingerprint(self.target().resolve())
         self.assertEqual(self.run_mode()["status"], "conflict")
         self.assertEqual(workflow.fingerprint(self.target().resolve()), before)
 
-    def test_bad_second_source_leaves_last_good_install_untouched(self):
+    def test_bad_second_source_leaves_last_good_install_untouched(self) -> None:
         self.run_mode()
         before = workflow.fingerprint(self.base / "state")
         original = os.readlink(self.target())
@@ -815,7 +817,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(os.readlink(self.target()), original)
         self.assertEqual(workflow.fingerprint(self.base / "state"), before)
 
-    def test_override_description_tools_and_implicit_policy(self):
+    def test_override_description_tools_and_implicit_policy(self) -> None:
         override = self.base / "override.md"
         override.write_text("Use Agent tool at ${CLAUDE_PLUGIN_ROOT}.\n")
         (self.source / "agents").mkdir()
@@ -840,19 +842,19 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertIn("allow_implicit_invocation: false", metadata)
         self.assertEqual(metadata.count("allow_implicit_invocation"), 1)
 
-    def test_symlinked_install_root_is_rejected_without_touching_outside(self):
+    def test_symlinked_install_root_is_rejected_without_touching_outside(self) -> None:
         outside = self.base / "outside"
         outside.mkdir()
         Path(self.config["skills_dir"]).symlink_to(outside, target_is_directory=True)
         self.assertEqual(self.run_mode()["status"], "error")
         self.assertEqual(list(outside.iterdir()), [])
 
-    def test_skill_name_cannot_escape_install_directory(self):
+    def test_skill_name_cannot_escape_install_directory(self) -> None:
         self.config["skills"][0]["name"] = "../escape"
         self.assertEqual(self.run_mode()["status"], "error")
         self.assertFalse((self.base / "state").exists())
 
-    def test_removed_skill_is_removed_only_when_owned_and_can_be_rolled_back(self):
+    def test_removed_skill_is_removed_only_when_owned_and_can_be_rolled_back(self) -> None:
         self.run_mode()
         self.config["skills"] = []
         self.assertEqual(self.run_mode()["status"], "updated")
@@ -860,7 +862,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(self.run_mode("rollback")["status"], "rolled_back")
         self.assertTrue((self.target() / "SKILL.md").exists())
 
-    def test_failure_during_pointer_update_restores_all_old_pointers(self):
+    def test_failure_during_pointer_update_restores_all_old_pointers(self) -> None:
         self.run_mode()
         before = os.readlink(self.target())
         (self.source / "SKILL.md").write_text(
@@ -868,7 +870,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         )
         real_atomic = workflow._atomic_json
 
-        def fail_manifest_once(path, data):
+        def fail_manifest_once(path: Path, data: dict[str, object]) -> object:
             if path.name == "manifest.json" and data["skills"]["demo"]["render_hash"] != "fail":
                 raise OSError("Injected manifest failure")
             return real_atomic(path, data)
@@ -878,7 +880,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(os.readlink(self.target()), before)
         self.assertEqual(self.run_mode("doctor")["status"], "outdated")
 
-    def test_cli_hook_emits_only_valid_context_when_needed(self):
+    def test_cli_hook_emits_only_valid_context_when_needed(self) -> None:
         config_path = self.base / "config.json"
         config_path.write_text(json.dumps(self.config))
         argv = [sys.executable, str(MODULE), "sync", "--config", str(config_path), "--hook"]
@@ -891,14 +893,14 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(second.returncode, 0)
         self.assertEqual(json.loads(second.stdout), {})
 
-    def test_crash_recovery_restores_then_installs_without_following_foreign_paths(self):
+    def test_crash_recovery_restores_then_installs_without_following_foreign_paths(self) -> None:
         self.run_mode()
         original = os.readlink(self.target())
         with (self.source / "SKILL.md").open("a") as stream:
             stream.write("Updated before interruption.\n")
         real_pointer = workflow._pointer
 
-        def crash_after_pointer(*args):
+        def crash_after_pointer(*args: object) -> NoReturn:
             real_pointer(*args)
             raise KeyboardInterrupt()
 
@@ -912,7 +914,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertFalse((self.base / "state/pending.json").exists())
         self.assertIn("Updated before interruption.", (self.target() / "SKILL.md").read_text())
 
-    def test_tampered_adopted_backup_is_not_restored(self):
+    def test_tampered_adopted_backup_is_not_restored(self) -> None:
         self.target().mkdir(parents=True)
         (self.target() / "mine.md").write_text("Original.\n")
         self.config["adopt_paths"] = {str(self.target()): workflow.fingerprint(self.target())}
@@ -924,7 +926,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(self.run_mode("rollback")["status"], "error")
         self.assertEqual(os.readlink(self.target()), before)
 
-    def test_parallel_syncs_share_one_lock_and_one_generation(self):
+    def test_parallel_syncs_share_one_lock_and_one_generation(self) -> None:
         path = self.base / "config.json"
         path.write_text(json.dumps(self.config))
         argv = [sys.executable, str(MODULE), "sync", "--config", str(path)]
@@ -938,7 +940,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertCountEqual(results, ["updated", "current"])
         self.assertEqual(len(list((self.base / "state/backups").iterdir())), 1)
 
-    def test_override_can_choose_its_own_relative_resource_directory(self):
+    def test_override_can_choose_its_own_relative_resource_directory(self) -> None:
         resources = self.base / "override"
         resources.mkdir()
         (resources / "support.md").write_text("Override resource.\n")
@@ -949,14 +951,14 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.run_mode()
         self.assertEqual((self.target() / "support.md").read_text(), "Override resource.\n")
 
-    def test_explicit_alias_changes_name_but_keeps_trigger_description(self):
+    def test_explicit_alias_changes_name_but_keeps_trigger_description(self) -> None:
         self.config["skills"][0]["name"] = "portable-name"
         self.run_mode()
         text = (self.target("portable-name") / "SKILL.md").read_text()
         self.assertIn('name: "portable-name"', text)
         self.assertIn('description: "A useful skill.\\n"', text)
 
-    def test_interrupted_rollback_can_be_resumed_without_rolling_back_twice(self):
+    def test_interrupted_rollback_can_be_resumed_without_rolling_back_twice(self) -> None:
         self.run_mode()
         first = os.readlink(self.target())
         with (self.source / "SKILL.md").open("a") as stream:
@@ -964,7 +966,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.run_mode()
         real_atomic = workflow._atomic_json
 
-        def fail_manifest(path, data):
+        def fail_manifest(path: Path, data: dict[str, object]) -> object:
             if path.name == "manifest.json":
                 raise OSError("Injected rollback failure")
             return real_atomic(path, data)
@@ -979,15 +981,15 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(os.readlink(self.target()), first)
         self.assertFalse((self.base / "state/pending.json").exists())
 
-    def dynamic_roots(self):
+    def dynamic_roots(self) -> None:
         self.config["source_roots"] = [{"path": str(self.source.parent),
                                         "package_root": str(self.base / "harness"),
                                         "defaults": {"prefix": "Source: ${SKILL_SOURCE}", "implicit": True}}]
 
-    def external(self):
+    def external(self) -> None:
         self.config["external_skills"] = {"demo": {"owner": "vendor", "reason": "Vendor refreshes it."}}
 
-    def test_external_skill_is_not_projected_or_checked_for_adoption(self):
+    def test_external_skill_is_not_projected_or_checked_for_adoption(self) -> None:
         self.dynamic_roots()
         self.external()
         self.target().mkdir(parents=True)
@@ -1002,13 +1004,13 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(checked["conflicts"], [])
         self.assertEqual(marker.read_text(), "Vendor changed it.")
 
-    def test_external_static_skill_is_not_rendered(self):
+    def test_external_static_skill_is_not_rendered(self) -> None:
         self.external()
         (self.source / "SKILL.md").write_text("Not a rendered source.")
         self.assertEqual(self.run_mode("check")["status"], "current")
         self.assertFalse(self.target().exists())
 
-    def test_managed_external_skill_is_released_as_regular_source_files(self):
+    def test_managed_external_skill_is_released_as_regular_source_files(self) -> None:
         self.dynamic_roots()
         self.assertEqual(self.run_mode()["status"], "updated")
         (self.source / "ignored-link").symlink_to(self.source / "SKILL.md")
@@ -1028,7 +1030,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertNotIn("demo", manifest["skills"])
         self.assertEqual(self.run_mode("check")["status"], "current")
 
-    def test_overwritten_generation_can_be_released_and_rolled_back(self):
+    def test_overwritten_generation_can_be_released_and_rolled_back(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         original = os.readlink(self.target())
@@ -1045,7 +1047,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual((self.base / "state/manifest.json").read_bytes(), manifest)
         self.assertEqual((self.target() / "SKILL.md").read_text(), "Vendor overwrote the generation.")
 
-    def test_external_release_preserves_a_vendor_replaced_target(self):
+    def test_external_release_preserves_a_vendor_replaced_target(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         self.target().unlink()
@@ -1062,7 +1064,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(self.run_mode("rollback")["status"], "rolled_back")
         self.assertEqual(marker.read_text(), "Vendor replacement.")
 
-    def test_external_release_without_source_removes_only_the_managed_pointer(self):
+    def test_external_release_without_source_removes_only_the_managed_pointer(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         original = os.readlink(self.target())
@@ -1077,7 +1079,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(self.run_mode("rollback")["status"], "rolled_back")
         self.assertEqual(os.readlink(self.target()), original)
 
-    def test_external_release_without_source_preserves_vendor_file_before_removal(self):
+    def test_external_release_without_source_preserves_vendor_file_before_removal(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         (self.source / "SKILL.md").unlink()
@@ -1085,7 +1087,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         real_relocate = workflow._relocate
         relocated = []
 
-        def replace_at_relocation(first, second):
+        def replace_at_relocation(first: Path, second: Path) -> None:
             if first == self.target() and not relocated:
                 self.assertTrue((self.base / "state/pending.json").exists())
                 first.unlink()
@@ -1102,7 +1104,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(self.target().read_text(), "Vendor file installed immediately before removal.")
         self.assertFalse(os.path.lexists(relocated[0]))
 
-    def test_external_release_without_source_recovers_a_relocated_pointer(self):
+    def test_external_release_without_source_recovers_a_relocated_pointer(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         original = os.readlink(self.target())
@@ -1111,7 +1113,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.external()
         real_relocate = workflow._relocate
 
-        def interrupt_after_relocation(first, second):
+        def interrupt_after_relocation(first: Path, second: Path) -> NoReturn:
             real_relocate(first, second)
             raise SystemExit("Interrupted managed-pointer removal")
 
@@ -1125,7 +1127,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(os.readlink(self.target()), original)
         self.assertEqual((self.base / "state/manifest.json").read_bytes(), manifest)
 
-    def test_external_release_failure_recovers_the_original_pointer_and_manifest(self):
+    def test_external_release_failure_recovers_the_original_pointer_and_manifest(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         original = os.readlink(self.target())
@@ -1133,7 +1135,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.external()
         real_atomic = workflow._atomic_json
 
-        def fail_manifest(path, data):
+        def fail_manifest(path: Path, data: dict[str, object]) -> None:
             if path == self.base / "state/manifest.json":
                 raise OSError("Injected release publication failure")
             real_atomic(path, data)
@@ -1146,7 +1148,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual((self.base / "state/manifest.json").read_bytes(), manifest)
         self.assertEqual(self.run_mode()["status"], "updated")
 
-    def test_external_release_journal_recovery_restores_the_original_pointer_and_manifest(self):
+    def test_external_release_journal_recovery_restores_the_original_pointer_and_manifest(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         original = os.readlink(self.target())
@@ -1155,7 +1157,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.external()
         real_atomic = workflow._atomic_json
 
-        def interrupt_manifest(path, data):
+        def interrupt_manifest(path: Path, data: dict[str, object]) -> None:
             if path == self.base / "state/manifest.json":
                 raise SystemExit("Interrupted external release")
             real_atomic(path, data)
@@ -1173,7 +1175,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual((self.base / "state/manifest.json").read_bytes(), manifest)
         self.assertFalse((self.base / "state/pending.json").exists())
 
-    def test_external_release_moved_pointer_cannot_write_an_inconsistent_journal(self):
+    def test_external_release_moved_pointer_cannot_write_an_inconsistent_journal(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         original = os.readlink(self.target())
@@ -1182,7 +1184,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         retained = self.base / "vendor-retained-pointer"
         real_atomic = workflow._atomic_json
 
-        def interrupt_after_pending(path, data):
+        def interrupt_after_pending(path: Path, data: dict[str, object]) -> None:
             real_atomic(path, data)
             if path == self.base / "state/pending.json":
                 self.target().rename(retained)
@@ -1201,7 +1203,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(os.readlink(retained), original)
         self.assertEqual((self.base / "state/manifest.json").read_bytes(), manifest)
 
-    def test_external_release_rollback_preserves_later_vendor_edits(self):
+    def test_external_release_rollback_preserves_later_vendor_edits(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         self.external()
@@ -1212,14 +1214,14 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertFalse(self.target().is_symlink())
         self.assertEqual((self.target() / "SKILL.md").read_text(), "Vendor updated the released folder.")
 
-    def test_external_release_rollback_preserves_vendor_edits_during_pointer_restore(self):
+    def test_external_release_rollback_preserves_vendor_edits_during_pointer_restore(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         self.external()
         self.assertEqual(self.run_mode()["status"], "updated")
         real_pointer = workflow._pointer
 
-        def edit_before_pointer(target, generation, **kwargs):
+        def edit_before_pointer(target: Path, generation: str, **kwargs: object) -> object:
             (target / "SKILL.md").write_text("Vendor edit between validation and replacement.")
             return real_pointer(target, generation, **kwargs)
 
@@ -1230,14 +1232,14 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual((self.target() / "SKILL.md").read_text(),
                          "Vendor edit between validation and replacement.")
 
-    def test_external_release_preserves_vendor_replacement_during_atomic_exchange(self):
+    def test_external_release_preserves_vendor_replacement_during_atomic_exchange(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         self.external()
         real_exchange = workflow._exchange
         replaced = False
 
-        def replace_before_exchange(first, target):
+        def replace_before_exchange(first: Path, target: Path) -> object:
             nonlocal replaced
             if not replaced and target == self.target():
                 target.unlink()
@@ -1253,7 +1255,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual((self.target() / "SKILL.md").read_text(),
                          "Vendor replacement immediately before exchange.")
 
-    def assert_rollback_target_replacement(self, kind, *, source_available=True):
+    def assert_rollback_target_replacement(self, kind: str, *, source_available: bool = True) -> None:
         self.dynamic_roots()
         self.run_mode()
         if not source_available:
@@ -1264,7 +1266,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         outside = self.base / "vendor-file.txt"
         outside.write_text("Vendor symlink destination.")
 
-        def replace_before_pointer(target, generation, **kwargs):
+        def replace_before_pointer(target: Path, generation: str, **kwargs: object) -> object:
             if target.is_dir():
                 shutil.rmtree(target)
             if kind == "file":
@@ -1283,16 +1285,16 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
             self.assertTrue(self.target().is_symlink())
             self.assertEqual(os.readlink(self.target()), str(outside))
 
-    def test_external_release_rollback_preserves_a_vendor_file_during_restore(self):
+    def test_external_release_rollback_preserves_a_vendor_file_during_restore(self) -> None:
         self.assert_rollback_target_replacement("file")
 
-    def test_external_release_rollback_preserves_a_vendor_symlink_during_restore(self):
+    def test_external_release_rollback_preserves_a_vendor_symlink_during_restore(self) -> None:
         self.assert_rollback_target_replacement("symlink")
 
-    def test_external_release_rollback_preserves_a_vendor_file_when_restoring_a_missing_target(self):
+    def test_external_release_rollback_preserves_a_vendor_file_when_restoring_a_missing_target(self) -> None:
         self.assert_rollback_target_replacement("file", source_available=False)
 
-    def test_external_release_symlink_skill_is_unavailable_and_reports_skipped(self):
+    def test_external_release_symlink_skill_is_unavailable_and_reports_skipped(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         original = os.readlink(self.target())
@@ -1312,7 +1314,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertTrue(Path(original).is_dir())
         self.assertEqual(list(self.target().parent.glob(".workflow-release-*")), [])
 
-    def test_external_release_reports_skipped_file_and_directory_links(self):
+    def test_external_release_reports_skipped_file_and_directory_links(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         (self.source / "references/linked").symlink_to(self.source / "SKILL.md")
@@ -1327,7 +1329,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertFalse(os.path.lexists(self.target() / "linked-dir"))
         self.assertFalse(os.path.lexists(self.target() / "special"))
 
-    def test_external_release_hook_distinguishes_copied_preserved_and_removed(self):
+    def test_external_release_hook_distinguishes_copied_preserved_and_removed(self) -> None:
         for status, action in ((status, action) for status in ("updated", "review_required")
                                for action in ("copied", "preserved", "removed")):
             with self.subTest(status=status, action=action):
@@ -1347,7 +1349,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                     self.assertIn("Other skills were refreshed: ordinary, demo. Handoff ", context)
                 self.assertIn("Handoff " + action + ": demo.", context)
 
-    def test_orphan_workflow_temporaries_are_cleaned_only_by_writers(self):
+    def test_orphan_workflow_temporaries_are_cleaned_only_by_writers(self) -> None:
         self.run_mode()
         outside = self.base / "outside"
         outside.mkdir()
@@ -1400,7 +1402,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                 self.assertEqual((outside / "keep").read_text(), "external")
                 shutil.rmtree(orphans)
 
-    def test_temporary_relocation_failure_preserves_item_and_sync_status(self):
+    def test_temporary_relocation_failure_preserves_item_and_sync_status(self) -> None:
         self.run_mode()
         for changed in (False, True):
             with self.subTest(changed=changed):
@@ -1417,7 +1419,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                 self.assertEqual(self.run_mode()["status"], "current")
                 self.assertFalse(os.path.lexists(orphan))
 
-    def test_current_sync_without_temporaries_never_requests_write_lock(self):
+    def test_current_sync_without_temporaries_never_requests_write_lock(self) -> None:
         self.run_mode()
         with patch.object(workflow, "_lock", wraps=workflow._lock) as lock:
             result = self.run_mode()
@@ -1426,7 +1428,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertTrue(all(call.kwargs["write"] is False for call in lock.call_args_list),
                         lock.call_args_list)
 
-    def test_dry_run_recovery_preserves_orphan_temporaries_and_state(self):
+    def test_dry_run_recovery_preserves_orphan_temporaries_and_state(self) -> None:
         self.run_mode()
         orphan = self.target().parent / ".workflow-release-abcdefgh"
         orphan.mkdir()
@@ -1439,13 +1441,13 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(workflow.fingerprint(self.base), before)
         self.assertEqual((orphan / "partial").read_text(), "Interrupted copy.")
 
-    def test_pending_journal_protects_quarantine_from_temporary_cleanup(self):
+    def test_pending_journal_protects_quarantine_from_temporary_cleanup(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         (self.source / "SKILL.md").unlink()
         self.external()
         real_relocate = workflow._relocate
-        def interrupt(first, second):
+        def interrupt(first: Path, second: Path) -> NoReturn:
             real_relocate(first, second)
             raise SystemExit("interrupted removal")
         with patch.object(workflow, "_relocate", side_effect=interrupt), self.assertRaises(SystemExit):
@@ -1470,14 +1472,14 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertFalse(journal.exists())
         self.assertFalse(os.path.lexists(quarantine))
 
-    def test_failed_handoff_staging_leaves_no_empty_backup(self):
+    def test_failed_handoff_staging_leaves_no_empty_backup(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         self.external()
         backups = self.base / "state/backups"
         before = set(backups.iterdir())
         real_publish = workflow._publish
-        def replace_before_publish(*args, **kwargs):
+        def replace_before_publish(*args: object, **kwargs: object) -> object:
             self.target().unlink()
             self.target().write_text("vendor replacement")
             return real_publish(*args, **kwargs)
@@ -1488,14 +1490,14 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(set(backups.iterdir()), before)
         self.assertEqual(self.target().read_text(), "vendor replacement")
 
-    def test_restored_recovery_error_preserves_last_good_and_hook_message(self):
+    def test_restored_recovery_error_preserves_last_good_and_hook_message(self) -> None:
         self.run_mode()
         original = os.readlink(self.target())
         manifest = (self.base / "state/manifest.json").read_bytes()
         (self.source / "SKILL.md").write_text("---\nname: demo\ndescription: Updated.\n---\nNew.\n")
         real_pointer = workflow._pointer
         count = 0
-        def fail_after_pointer(target, generation, **kwargs):
+        def fail_after_pointer(target: Path, generation: str, **kwargs: object) -> None:
             nonlocal count
             real_pointer(target, generation, **kwargs)
             count += 1
@@ -1515,11 +1517,11 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertIn("Existing installed skills were preserved", context)
         self.assertNotIn("Recovery is incomplete", context)
 
-    def test_failed_restore_does_not_claim_last_good_preserved(self):
+    def test_failed_restore_does_not_claim_last_good_preserved(self) -> None:
         self.run_mode()
         (self.source / "SKILL.md").write_text("---\nname: demo\ndescription: Updated.\n---\nNew.\n")
         real_pointer = workflow._pointer
-        def fail_after_pointer(target, generation, **kwargs):
+        def fail_after_pointer(target: Path, generation: str, **kwargs: object) -> NoReturn:
             real_pointer(target, generation, **kwargs)
             raise workflow.RecoveryError("injected pointer failure")
         with (patch.object(workflow, "_pointer", side_effect=fail_after_pointer),
@@ -1529,17 +1531,17 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertFalse(result["last_good_preserved"])
         self.assertTrue((self.base / "state/pending.json").exists())
 
-    def test_preservation_check_failure_keeps_original_publication_error(self):
+    def test_preservation_check_failure_keeps_original_publication_error(self) -> None:
         self.target().mkdir(parents=True)
         (self.target() / "original").write_text("adopted contents")
         self.config["adopt_paths"] = {str(self.target()): workflow.fingerprint(self.target())}
         restored = False
         real_restore, real_fingerprint = workflow._restore, workflow.fingerprint
-        def restore(*args):
+        def restore(*args: object) -> None:
             nonlocal restored
             real_restore(*args)
             restored = True
-        def fail_check(path):
+        def fail_check(path: str | Path) -> object:
             if restored and Path(path) == self.target():
                 raise OSError("injected preservation check failure")
             return real_fingerprint(path)
@@ -1552,7 +1554,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertFalse(result["last_good_preserved"])
         self.assertEqual((self.target() / "original").read_text(), "adopted contents")
 
-    def test_restore_reuses_first_after_check(self):
+    def test_restore_reuses_first_after_check(self) -> None:
         result = self.run_mode()
         config = workflow.load_config(self.config)
         snapshot = workflow._snapshot(config, result["backup"])
@@ -1561,7 +1563,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(match.call_count, 1)
         self.assertFalse(os.path.lexists(self.target()))
 
-    def assert_external_takeover_converges(self, contents):
+    def assert_external_takeover_converges(self, contents: str) -> None:
         result = self.run_mode()
         self.assertEqual(result["status"], "updated", result)
         self.assertEqual(result["released"], ["demo"])
@@ -1572,12 +1574,12 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertNotIn("demo", manifest["skills"])
         self.assertEqual(self.run_mode("check")["status"], "current")
 
-    def test_external_takeover_with_special_file_converges_on_next_sync(self):
+    def test_external_takeover_with_special_file_converges_on_next_sync(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         self.external()
         exchange = workflow._exchange
-        def modify_after_exchange(first, second):
+        def modify_after_exchange(first: Path, second: Path) -> NoReturn:
             exchange(first, second)
             os.mkfifo(second / "vendor-fifo")
             raise workflow.RecoveryError("External takeover after handoff exchange")
@@ -1594,7 +1596,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertNotIn("demo", json.loads((self.base / "state/manifest.json").read_text())["skills"])
         self.assertEqual(self.run_mode("check")["status"], "current")
 
-    def test_external_takeover_during_apply_converges_on_next_sync(self):
+    def test_external_takeover_during_apply_converges_on_next_sync(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         self.external()
@@ -1602,7 +1604,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         replaced = False
         contents = "External takeover during apply."
 
-        def replace_before_exchange(first, second):
+        def replace_before_exchange(first: Path, second: Path) -> object:
             nonlocal replaced
             if not replaced and second == self.target():
                 replaced = True
@@ -1617,7 +1619,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertTrue(replaced)
         self.assert_external_takeover_converges(contents)
 
-    def test_external_takeover_during_rollback_converges_on_next_sync(self):
+    def test_external_takeover_during_rollback_converges_on_next_sync(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         self.external()
@@ -1625,7 +1627,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         pointer = workflow._pointer
         contents = "External takeover during rollback."
 
-        def replace_before_pointer(target, generation, **kwargs):
+        def replace_before_pointer(target: Path, generation: str, **kwargs: object) -> object:
             shutil.rmtree(target)
             target.write_text(contents)
             return pointer(target, generation, **kwargs)
@@ -1636,7 +1638,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertTrue((self.base / "state/pending.json").exists())
         self.assert_external_takeover_converges(contents)
 
-    def test_external_takeover_after_quarantine_converges_on_next_sync(self):
+    def test_external_takeover_after_quarantine_converges_on_next_sync(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         original = os.readlink(self.target())
@@ -1646,7 +1648,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         contents = "External takeover after quarantine."
         quarantines = []
 
-        def replace_after_quarantine(first, second):
+        def replace_after_quarantine(first: Path, second: Path) -> NoReturn:
             relocate(first, second)
             quarantines.append(second)
             self.target().write_text(contents)
@@ -1660,7 +1662,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertFalse(os.path.lexists(quarantines[0]))
         self.assertTrue(Path(original).is_dir())
 
-    def test_ordinary_sync_and_rollback_do_not_need_native_rename(self):
+    def test_ordinary_sync_and_rollback_do_not_need_native_rename(self) -> None:
         with patch.object(workflow, "_native_rename", side_effect=OSError(errno.EINVAL, "unsupported")) as native:
             self.assertEqual(self.run_mode()["status"], "updated")
             original = os.readlink(self.target())
@@ -1672,14 +1674,14 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
             self.assertEqual(os.readlink(self.target()), original)
             native.assert_not_called()
 
-    def test_ordinary_recovery_does_not_need_native_rename(self):
+    def test_ordinary_recovery_does_not_need_native_rename(self) -> None:
         self.run_mode()
         original = os.readlink(self.target())
         with (self.source / "SKILL.md").open("a") as stream:
             stream.write("Interrupted ordinary update.\n")
         pointer = workflow._pointer
 
-        def crash_after_pointer(*args, **kwargs):
+        def crash_after_pointer(*args: object, **kwargs: object) -> NoReturn:
             pointer(*args, **kwargs)
             raise SystemExit("Interrupted ordinary update")
 
@@ -1693,7 +1695,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
             self.assertFalse((self.base / "state/pending.json").exists())
             native.assert_not_called()
 
-    def test_unsupported_atomic_handoff_preserves_pointer_and_manifest(self):
+    def test_unsupported_atomic_handoff_preserves_pointer_and_manifest(self) -> None:
         for code in {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP}:
             for source_available in (True, False):
                 with self.subTest(code=code, source_available=source_available):
@@ -1713,7 +1715,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                     self.assertEqual((self.base / "state/manifest.json").read_bytes(), manifest)
                     self.assertFalse((self.base / "state/pending.json").exists())
 
-    def test_missing_native_rename_function_reports_clear_handoff_error(self):
+    def test_missing_native_rename_function_reports_clear_handoff_error(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         original = os.readlink(self.target())
@@ -1726,7 +1728,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(os.readlink(self.target()), original)
         self.assertEqual((self.base / "state/manifest.json").read_bytes(), manifest)
 
-    def test_external_release_remains_review_required_with_another_held_skill(self):
+    def test_external_release_remains_review_required_with_another_held_skill(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         adapted = self.source.parent / "adapted"
@@ -1746,7 +1748,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertTrue(self.target().is_dir())
         self.assertFalse(self.target().is_symlink())
 
-    def test_file_config_ignores_internal_keys(self):
+    def test_file_config_ignores_internal_keys(self) -> None:
         self.external()
         self.config.update({"skills": [], "_external_sources": {"demo": str(self.source)},
                             "_adapted_names": ["injected"], "_unrecognized": "untrusted"})
@@ -1757,7 +1759,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(normalized["_adapted_names"], [])
         self.assertNotIn("_unrecognized", normalized)
 
-    def test_file_skill_internal_path_inputs_are_ignored_but_dict_reload_retains_them(self):
+    def test_file_skill_internal_path_inputs_are_ignored_but_dict_reload_retains_them(self) -> None:
         alias = self.base / "source-link"
         alias.symlink_to(self.source, target_is_directory=True)
         self.config["skills"][0].update({"source": str(alias),
@@ -1778,7 +1780,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(reloaded["source"], str(replacement))
         self.assertEqual(reloaded["_path_inputs"], item["_path_inputs"])
 
-    def test_static_external_source_survives_internal_config_reload(self):
+    def test_static_external_source_survives_internal_config_reload(self) -> None:
         self.assertEqual(self.run_mode()["status"], "updated")
         self.external()
         config_path = self.base / "config.json"
@@ -1795,7 +1797,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual((self.target() / "SKILL.md").read_bytes(),
                          (self.source / "SKILL.md").read_bytes())
 
-    def test_external_release_copies_only_permission_bits(self):
+    def test_external_release_copies_only_permission_bits(self) -> None:
         self.assertEqual(self.run_mode()["status"], "updated")
         (self.source / "SKILL.md").chmod(0o7755)
         (self.source / "references/guide.md").chmod(0o6740)
@@ -1804,7 +1806,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual((self.target() / "SKILL.md").stat().st_mode & 0o7777, 0o755)
         self.assertEqual((self.target() / "references/guide.md").stat().st_mode & 0o7777, 0o740)
 
-    def test_external_skills_shape_is_validated(self):
+    def test_external_skills_shape_is_validated(self) -> None:
         invalid = [[], {"demo": "vendor"}, {"../escape": {"owner": "v", "reason": "r"}},
                    {"demo": {"owner": "v"}}, {"demo": {"owner": 1, "reason": "r"}},
                    {"demo": {"owner": "v", "reason": "r", "unknown": True}}]
@@ -1814,7 +1816,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                 with self.assertRaises(workflow.SyncError):
                     workflow.load_config(self.config)
 
-    def test_dynamic_root_new_skill_is_discovered_and_deleted_skill_is_removed(self):
+    def test_dynamic_root_new_skill_is_discovered_and_deleted_skill_is_removed(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         added = self.source.parent / "new-skill"
@@ -1827,7 +1829,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertFalse(self.target().exists())
         self.assertTrue((self.target("new-skill") / "SKILL.md").is_file())
 
-    def test_dynamic_symlink_retarget_refreshes_body_resources_and_binding(self):
+    def test_dynamic_symlink_retarget_refreshes_body_resources_and_binding(self) -> None:
         self.dynamic_roots()
         alias = self.source.parent / "alias"
         alias.symlink_to(self.source, target_is_directory=True)
@@ -1845,7 +1847,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertIn(str(replacement / "SKILL.md"), text)
         self.assertEqual((self.target("alias") / "asset.txt").read_text(), "New target resource.\n")
 
-    def test_dynamic_duplicate_names_preserve_last_good_install(self):
+    def test_dynamic_duplicate_names_preserve_last_good_install(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         original = os.readlink(self.target())
@@ -1856,7 +1858,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(self.run_mode()["status"], "error")
         self.assertEqual(os.readlink(self.target()), original)
 
-    def test_dynamic_explicit_runtime_overrides_do_not_pin_old_source_bindings(self):
+    def test_dynamic_explicit_runtime_overrides_do_not_pin_old_source_bindings(self) -> None:
         self.dynamic_roots()
         self.config["skills"][0]["source"] = str(self.base / "stale-source/SKILL.md")
         self.config["skills"][0]["resources_dir"] = str(self.base / "stale-source")
@@ -1867,7 +1869,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual((self.target() / "references/guide.md").read_text(), "Original reference.\n")
         self.assertIn("allow_implicit_invocation: false", (self.target() / "agents/openai.yaml").read_text())
 
-    def test_description_template_tracks_current_source_after_sync(self):
+    def test_description_template_tracks_current_source_after_sync(self) -> None:
         self.dynamic_roots()
         self.config["skill_overrides"] = {
             "demo": {"description": "Read the skill first. ${SOURCE_DESCRIPTION}"}}
@@ -1881,7 +1883,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                              "Read the skill first. " + description)
             self.assertIn("Original procedure.", text)
 
-    def test_description_token_is_literal_without_runtime_override(self):
+    def test_description_token_is_literal_without_runtime_override(self) -> None:
         description = "Literal ${SOURCE_DESCRIPTION} marker."
         (self.source / "SKILL.md").write_text(
             "---\nname: demo\ndescription: " + json.dumps(description) + "\n---\nProcedure.\n")
@@ -1890,7 +1892,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                     if line.startswith("description:"))
         self.assertEqual(json.loads(line.removeprefix("description: ")), description)
 
-    def test_parent_markdown_reference_opens_canonical_sibling(self):
+    def test_parent_markdown_reference_opens_canonical_sibling(self) -> None:
         sibling = self.source.parent / "sibling 再"
         sibling.mkdir()
         guide = sibling / "saved guide.md"
@@ -1907,7 +1909,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(Path(link.group(1).split("#", 1)[0]).read_text(), guide.read_text())
         self.assertEqual(source.read_bytes(), original)
 
-    def test_parent_link_binding_preserves_code_remote_and_missing_targets(self):
+    def test_parent_link_binding_preserves_code_remote_and_missing_targets(self) -> None:
         guide = self.source.parent / "guide.md"
         guide.write_text("Guide.\n")
         examples = ('`[inline](../guide.md)`\n'
@@ -1923,7 +1925,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertIn(examples, text)
         self.assertIn('[real](<' + str(guide.resolve()) + '>)', text)
 
-    def test_parent_reference_in_override_uses_override_origin(self):
+    def test_parent_reference_in_override_uses_override_origin(self) -> None:
         native = self.base / "native"
         native.mkdir()
         reference = self.base / "native-guide.md"
@@ -1936,7 +1938,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertIn('[native](<' + str(reference.resolve()) + '>)',
                       (self.target() / "SKILL.md").read_text())
 
-    def test_parent_link_binding_preserves_matching_multitick_code_spans(self):
+    def test_parent_link_binding_preserves_matching_multitick_code_spans(self) -> None:
         guide = self.source.parent / "guide.md"
         guide.write_text("Guide.\n")
         examples = ('``code ` [literal](../guide.md)``\n'
@@ -1949,7 +1951,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertIn(examples, text)
         self.assertIn('[real](<' + str(guide.resolve()) + '>)', text)
 
-    def test_interpolated_package_paths_reject_shell_metacharacters_without_mutation(self):
+    def test_interpolated_package_paths_reject_shell_metacharacters_without_mutation(self) -> None:
         self.run_mode()
         original = os.readlink(self.target())
         before = workflow.fingerprint(self.base / "state")
@@ -1962,7 +1964,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                 self.assertEqual(os.readlink(self.target()), original)
                 self.assertEqual(workflow.fingerprint(self.base / "state"), before)
 
-    def test_dynamic_symlink_target_with_unsafe_binding_is_refused(self):
+    def test_dynamic_symlink_target_with_unsafe_binding_is_refused(self) -> None:
         self.dynamic_roots()
         self.run_mode()
         original = os.readlink(self.target())
@@ -1974,14 +1976,14 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual(os.readlink(self.target()), original)
         self.assertFalse(self.target("alias").exists())
 
-    def test_interpolated_paths_keep_spaces_and_unicode_supported(self):
+    def test_interpolated_paths_keep_spaces_and_unicode_supported(self) -> None:
         package = self.base / "안전한 패키지"
         package.mkdir()
         self.config["skills"][0]["package_root"] = str(package)
         self.assertEqual(self.run_mode()["status"], "updated")
         self.assertIn(str(package), (self.target() / "SKILL.md").read_text())
 
-    def test_source_description_is_normalized_without_losing_inner_apostrophes(self):
+    def test_source_description_is_normalized_without_losing_inner_apostrophes(self) -> None:
         source = ("---\nname: demo\ndescription: 'Read the 'next action' first.'\n"
                   "metadata:\n  version: 2\nlicense: MIT\n---\n\nPreserve this procedure.\n")
         (self.source / "SKILL.md").write_text(source)
@@ -2000,7 +2002,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                              "Read the 'next action' first.")
         self.assertEqual((self.source / "SKILL.md").read_text(), source)
 
-    def test_description_inline_and_block_scalars_keep_their_meaning(self):
+    def test_description_inline_and_block_scalars_keep_their_meaning(self) -> None:
         cases = [
             ('"Use \\"quoted\\" words."', 'Use "quoted" words.'),
             ("'Use ''quoted'' words.'", "Use 'quoted' words."),
@@ -2018,7 +2020,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                 line = next(line for line in text.splitlines() if line.startswith("description:"))
                 self.assertEqual(json.loads(line.split(":", 1)[1]), expected)
 
-    def test_package_and_vcs_controls_are_not_exposed_as_skill_resources(self):
+    def test_package_and_vcs_controls_are_not_exposed_as_skill_resources(self) -> None:
         for directory in [".git", ".hg", ".svn", ".github", ".claude-plugin", ".codex-plugin", ".agents", "hooks"]:
             target = self.source / directory
             target.mkdir()
@@ -2037,7 +2039,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
         self.assertEqual((self.target() / "SOURCE.md").read_text(), "Origin.\n")
         self.assertTrue((self.target() / "scripts/check.py").is_file())
 
-    def test_legacy_frontmatter_hints_move_to_body_without_losing_tool_contract(self):
+    def test_legacy_frontmatter_hints_move_to_body_without_losing_tool_contract(self) -> None:
         original = ("---\nname: demo\ndescription: Native-compatible fixture.\n"
                     "tools: Read, Grep, Glob, Agent\nwhen_to_use: |\n"
                     "  Only when a panel is requested.\n  Keep every review independent.\n"
@@ -2062,7 +2064,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                 self.assertIn("Adapted native procedure remains." if override else "Original procedure remains.", body)
                 self.assertEqual((self.source / "SKILL.md").read_text(), original)
 
-    def test_source_request_only_flag_overrides_generic_implicit_default(self):
+    def test_source_request_only_flag_overrides_generic_implicit_default(self) -> None:
         for flag, allowed in [("true", False), ("false", True)]:
             with self.subTest(source_flag=flag):
                 original = f"---\nname: demo\ndescription: Request-only fixture.\ndisable-model-invocation: {flag}\n---\nOriginal procedure.\n"
@@ -2077,7 +2079,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                               (self.target() / "agents/openai.yaml").read_text())
                 self.assertEqual((self.source / "SKILL.md").read_text(), original)
 
-    def test_source_version_moves_into_metadata_without_overwriting_existing_metadata(self):
+    def test_source_version_moves_into_metadata_without_overwriting_existing_metadata(self) -> None:
         cases = [("", '  version: "3.2"'),
                  ('metadata:\n  author: writer\n  version: "1.0"\n', '  source_version: "3.2"')]
         for metadata, expected in cases:
@@ -2095,7 +2097,7 @@ print(json.dumps(workflow.run(sys.argv[3], 'sync')), flush=True)
                 self.assertIn('version: "3.2"', body)
                 self.assertEqual((self.source / "SKILL.md").read_text(), original)
 
-    def test_description_angle_characters_change_only_routing_and_preserve_source_text(self):
+    def test_description_angle_characters_change_only_routing_and_preserve_source_text(self) -> None:
         original_description = "Read <path> when count > 2; preserve a < b."
         (self.source / "SKILL.md").write_text(
             f"---\nname: demo\ndescription: {original_description}\n---\nOriginal procedure.\n"

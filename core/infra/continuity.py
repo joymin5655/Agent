@@ -23,7 +23,7 @@ PRUNE_INTERVAL_SECONDS = 24 * 60 * 60
 PRUNE_MARKER = "prune-last.json"
 
 
-def load_config(path=None):
+def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, object]:
     candidate = Path(path or os.environ.get("CONTINUITY_CONFIG", Path.home() / ".config/agent-continuity/config.json"))
     if path is not None and not candidate.is_file():
         raise ValueError("explicit continuity configuration is unavailable")
@@ -35,7 +35,7 @@ def load_config(path=None):
     return config
 
 
-def prune_due(state_dir):
+def prune_due(state_dir: str | os.PathLike[str]) -> bool:
     """Whether the daily automatic prune has not started within the interval."""
     try:
         return time.time() - (Path(state_dir) / PRUNE_MARKER).stat().st_mtime >= PRUNE_INTERVAL_SECONDS
@@ -43,7 +43,7 @@ def prune_due(state_dir):
         return True
 
 
-def write_prune_marker(state_dir, row):
+def write_prune_marker(state_dir: str | os.PathLike[str], row: dict[str, object]) -> None:
     """Whole-file marker: its mtime gates the next automatic prune, its body is the last result."""
     folder = Path(state_dir)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -59,7 +59,7 @@ def write_prune_marker(state_dir, row):
             pass
 
 
-def project_root(cwd):
+def project_root(cwd: str | os.PathLike[str]) -> str:
     try:
         run = subprocess.run(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"],
                              capture_output=True, text=True, timeout=3, check=False)
@@ -70,7 +70,8 @@ def project_root(cwd):
     return str(Path(cwd).resolve())
 
 
-def external_sessions(config, errors=None):
+def external_sessions(config: dict[str, object],
+                      errors: list[dict[str, str]] | None = None) -> list[dict[str, object]]:
     """Existing providers are evidence sources, not imported mutation owners."""
     rows, seen = [], set()
     for pattern in config.get("session_globs", []):
@@ -99,7 +100,7 @@ def external_sessions(config, errors=None):
     return rows
 
 
-def advisory_feed(config, project=None):
+def advisory_feed(config: dict[str, object], project: str | None = None) -> list[dict[str, object]]:
     """Bounded legacy change notices; never a task or lock authority."""
     configured = config.get("coord_feed")
     if not configured:
@@ -130,7 +131,8 @@ def advisory_feed(config, project=None):
     return result[-5:]
 
 
-def view(config, store, project=None, *, cache_write=False):
+def view(config: dict[str, object], store: ContinuityStore, project: str | None = None, *,
+         cache_write: bool = False) -> dict[str, object]:
     from continuity_tasks import Tasks
     data = store.status()
     owned = {(r["runtime"], r["native_id"]) for r in data["sessions"]
@@ -156,7 +158,7 @@ def view(config, store, project=None, *, cache_write=False):
     return data
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config")
     parser.add_argument("--json", action="store_true", help="JSON is also the default output")

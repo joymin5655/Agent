@@ -147,7 +147,7 @@ def _coverage(config: dict, payload: dict, policy: str, outcome: str) -> None:
     tool = payload.get("native_tool_name", payload.get("tool_name", ""))
     if not isinstance(tool, str) or not re.fullmatch(r"[A-Za-z0-9_.:/-]{0,256}", tool):
         tool = "invalid"
-    def native_id(value):
+    def native_id(value: object) -> str | None:
         return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}", value) else None
 
     record = {"event": payload.get("hook_event_name", "Unknown"), "tool": tool,

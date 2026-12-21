@@ -63,12 +63,12 @@ _LOCK_STATE = getattr(_previous, "_LOCK_STATE", SimpleNamespace(
 sys.modules.setdefault("install_ownership", sys.modules[__name__])
 
 
-def canonical_bytes(value: Any) -> bytes:
+def canonical_bytes(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"),
                       allow_nan=False).encode("utf-8")
 
 
-def _hash(value: Any) -> str:
+def _hash(value: object) -> str:
     return "sha256:" + hashlib.sha256(canonical_bytes(value)).hexdigest()
 
 
@@ -140,7 +140,7 @@ def _read_json(path: Path) -> dict[str, Any]:
     return value
 
 
-def _uuid(value: Any) -> str:
+def _uuid(value: object) -> str:
     if not isinstance(value, str):
         raise OwnershipError("installation_id must be a UUID")
     try:

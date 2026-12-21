@@ -147,7 +147,7 @@ PY_SYNC
     fi
     mkdir -p "$(dirname "$dst")"
     if [[ "${codex_plain_targets:-0}" == "1" ]]; then
-        python3 -B - "$FRAMEWORK_ROOT" "$rendered" "$dst" <<'PY_CODEX_FILE'
+        python3 -I -B - "$FRAMEWORK_ROOT" "$rendered" "$dst" <<'PY_CODEX_FILE'
 import os
 import stat
 import sys

@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from continuity_store import (ContinuityError, _aware_time, _same_process_predecessor, now_iso,
+from continuity_store import (ContinuityError, ContinuityStore, _aware_time, _same_process_predecessor, now_iso,
                               process_evidence, process_evidence_many)
 
 TASK_STATES = {"pending", "in_progress", "blocked", "reviewing", "completed"}
@@ -35,7 +35,7 @@ class TaskError(ContinuityError):
     """Invalid task input, unreadable evidence, or a rejected ownership change."""
 
 
-def _idle_days(*stamps: Any) -> int | None:
+def _idle_days(*stamps: object) -> int | None:
     """Whole days since the newest timestamp; None unless every stamp is timezone-aware ISO."""
     parsed = [_aware_time(stamp) for stamp in stamps]
     if not parsed or any(stamp is None for stamp in parsed):
@@ -79,7 +79,7 @@ def _adopt_from_predecessor(state: dict[str, Any], task: dict[str, Any],
     return True
 
 
-def _required(value: Any, label: str, limit: int = 10000) -> str:
+def _required(value: object, label: str, limit: int = 10000) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > limit:
         raise TaskError(f"{label} must be nonempty and at most {limit} characters")
     if "\x00" in value:
@@ -87,7 +87,7 @@ def _required(value: Any, label: str, limit: int = 10000) -> str:
     return value.strip()
 
 
-def _evidence(value: Any) -> list[str]:
+def _evidence(value: object) -> list[str]:
     if isinstance(value, str):
         value = [value]
     if not isinstance(value, list) or not value or len(value) > 30:
@@ -139,7 +139,10 @@ def _matches_project(row: dict[str, Any], project: str | None) -> bool:
                 and requested.endswith("/" + str(label)))
 
 
-def _artifact_activity(records, project, views, project_activity, projects):
+def _artifact_activity(records: list[dict[str, Any]], project: str | None,
+                       views: dict[str, Any] | None,
+                       project_activity: list[dict[str, Any]] | None,
+                       projects: list[str]) -> None:
     """Decorate query copies only. Never infer ownership or approval from file times."""
     if not project or not views:
         return
@@ -203,7 +206,7 @@ def _artifact_activity(records, project, views, project_activity, projects):
 
 
 class Tasks:
-    def __init__(self, config: dict[str, Any], store: Any) -> None:
+    def __init__(self, config: dict[str, Any], store: ContinuityStore) -> None:
         self.config = config
         self.store = store
         configured = config.get("handoff_dir")
@@ -250,7 +253,8 @@ class Tasks:
             return []
         return [self._read_task(p.stem) for p in sorted(self.items_dir.glob("*.json"))]
 
-    def _adapter(self, operation: str = "list", *, cache_write: bool = False, **options: Any) -> Any:
+    def _adapter(self, operation: str = "list", *, cache_write: bool = False,
+                 **options: object) -> dict[str, Any] | list[dict[str, Any]]:
         adapter = self.config.get("handoff_adapter")
         module = self.config.get("handoff_module")
         if not adapter or not module:
@@ -324,7 +328,7 @@ class Tasks:
         return rows
 
     @staticmethod
-    def _cacheable_rows(rows: Any) -> bool:
+    def _cacheable_rows(rows: object) -> bool:
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             return False
         try:
@@ -366,7 +370,7 @@ class Tasks:
         return [[path, os.path.exists(path)] for path in sorted(paths)]
 
     @staticmethod
-    def _adapter_cwd_matches(saved: Any) -> bool:
+    def _adapter_cwd_matches(saved: object) -> bool:
         return isinstance(saved, list) and all(
             isinstance(row, list) and len(row) == 2 and isinstance(row[0], str)
             and isinstance(row[1], bool) and os.path.exists(row[0]) == row[1] for row in saved
@@ -376,7 +380,7 @@ class Tasks:
         self, adapter: str, request: dict[str, Any], *, registry_state: list[Any] | None = None,
     ) -> str | None:
         """Cover computeBoard's cards, ledgers, injection log and live registries."""
-        def metadata(path: Path, *, required: bool = False) -> Any:
+        def metadata(path: Path, *, required: bool = False) -> list[int] | None:
             try:
                 info = path.stat()
                 return [info.st_mode, info.st_size, info.st_mtime_ns]
@@ -499,7 +503,8 @@ class Tasks:
         return done
 
     def list(
-        self, project: str | None = None, *, cache_write: bool = False, project_activity=None,
+        self, project: str | None = None, *, cache_write: bool = False,
+        project_activity: list[dict[str, Any]] | None = None,
     ) -> list[dict[str, Any]]:
         """Queries write nothing; hooks may opt in to one cache file in the state directory."""
         aliases = self.config.get("artifact_aliases", {})

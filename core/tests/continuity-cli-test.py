@@ -14,7 +14,7 @@ CLI = Path(__file__).resolve().parents[1] / "infra/continuity.py"
 
 
 class CLITests(unittest.TestCase):
-    def setUp(self):
+    def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
         self.config = self.root / "config.json"
@@ -23,20 +23,21 @@ class CLITests(unittest.TestCase):
                          "brain_dir": str(self.root / "brain"), "guard_checkouts": True}
         self.save()
 
-    def save(self):
+    def save(self) -> None:
         self.config.write_text(json.dumps(self.settings))
 
-    def tearDown(self):
+    def tearDown(self) -> None:
         self.temp.cleanup()
 
-    def run_cli(self, *args, payload=None, expected=0):
+    def run_cli(self, *args: str, payload: dict[str, object] | None = None,
+                expected: int = 0) -> dict[str, object]:
         result = subprocess.run([sys.executable, str(CLI), "--config", str(self.config), *args],
                                 input=json.dumps(payload) if payload else None,
                                 capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, expected, result.stderr)
         return json.loads(result.stdout if expected == 0 else result.stderr)
 
-    def test_unreadable_working_directory_does_not_break_other_commands(self):
+    def test_unreadable_working_directory_does_not_break_other_commands(self) -> None:
         """A hook can start in a folder the process may not read; only register needs it."""
         gone = self.root / "gone"
         gone.mkdir()
@@ -49,7 +50,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("sessions", json.loads(result.stdout))
 
-    def _stop_all(self):
+    def _stop_all(self) -> Path:
         """Make every registered instance a stopped one: no such process, last seen long ago."""
         state_file = self.root / "state" / "state.json"
         state = json.loads(state_file.read_text())
@@ -59,7 +60,7 @@ class CLITests(unittest.TestCase):
         state_file.write_text(json.dumps(state))
         return state_file
 
-    def test_prune_keeps_handoff_offerer_and_refuses_unreadable_work_items(self):
+    def test_prune_keeps_handoff_offerer_and_refuses_unreadable_work_items(self) -> None:
         owner = self.run_cli("register", "--runtime", "claude", "--session", "owner",
                              "--cwd", str(self.root))["instance_id"]
         offerer = self.run_cli("register", "--runtime", "codex", "--session", "offerer",
@@ -84,7 +85,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(self.run_cli("prune")["archived"], 0)
         self.assertEqual(set(json.loads(state_file.read_text())["instances"]), {owner, offerer})
 
-    def test_prune_refuses_when_the_handoff_folder_is_missing(self):
+    def test_prune_refuses_when_the_handoff_folder_is_missing(self) -> None:
         owner = self.run_cli("register", "--runtime", "claude", "--session", "owner",
                              "--cwd", str(self.root))["instance_id"]
         self.run_cli("checkpoint", "--instance", owner, "--title", "owned")
@@ -95,7 +96,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(set(json.loads(state_file.read_text())["instances"]), {owner})
         self.assertFalse((self.root / "state" / "archive").exists())
 
-    def test_prune_archives_stopped_instance_but_keeps_task_owner(self):
+    def test_prune_archives_stopped_instance_but_keeps_task_owner(self) -> None:
         owner = self.run_cli("register", "--runtime", "claude", "--session", "owner",
                              "--cwd", str(self.root))
         task = self.run_cli("checkpoint", "--instance", owner["instance_id"], "--title", "owned")
@@ -113,7 +114,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(json.loads((self.root / "state" / "prune-last.json").read_text())["archived"], 1)
         self.assertEqual(self.run_cli("tasks")[0]["task_id"], task["task_id"])
 
-    def test_register_claim_close_dont_require_task_provider(self):
+    def test_register_claim_close_dont_require_task_provider(self) -> None:
         del self.settings["handoff_dir"]
         self.save()
         instance = self.run_cli("register", "--runtime", "codex", "--session", "full-native",
@@ -121,7 +122,7 @@ class CLITests(unittest.TestCase):
         self.run_cli("claim", "--instance", instance["instance_id"])
         self.run_cli("close", "--instance", instance["instance_id"])
 
-    def test_full_workflow_and_queries_leave_bytes_and_mtime_unchanged(self):
+    def test_full_workflow_and_queries_leave_bytes_and_mtime_unchanged(self) -> None:
         brain = self.root / "brain"
         brain.mkdir()
         (brain / "index.md").write_text("# Fixture knowledge index\n")
@@ -142,7 +143,7 @@ class CLITests(unittest.TestCase):
                  for p in self.root.rglob("*") if p.is_file()}
         self.assertEqual(before, after)
 
-    def test_orphan_resolve_needs_the_flag_and_a_dead_owner_process(self):
+    def test_orphan_resolve_needs_the_flag_and_a_dead_owner_process(self) -> None:
         (self.root / "other").mkdir()
         owner = self.run_cli("register", "--runtime", "claude", "--session", "native-owner",
                              "--cwd", str(self.root), "--pid", str(os.getpid()))["instance_id"]
@@ -166,7 +167,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(done["orphan_resolution"]["owner_reason"], "pid_reused")
         self.assertEqual(self.run_cli("tasks"), [])
 
-    def test_closing_a_pidless_owner_does_not_make_its_work_orphaned(self):
+    def test_closing_a_pidless_owner_does_not_make_its_work_orphaned(self) -> None:
         (self.root / "other").mkdir()
         owner = self.run_cli("register", "--runtime", "claude", "--session", "native-owner",
                              "--cwd", str(self.root))["instance_id"]
@@ -178,7 +179,7 @@ class CLITests(unittest.TestCase):
                               "--evidence", "fixture verified elsewhere", "--orphan", expected=1)
         self.assertIn("live or unverifiable", result["error"])
 
-    def test_corrupt_provider_is_reported_as_unverified(self):
+    def test_corrupt_provider_is_reported_as_unverified(self) -> None:
         registry = self.root / "registry.json"
         registry.write_text("[]")
         self.settings["session_globs"] = [str(registry)]
@@ -186,7 +187,7 @@ class CLITests(unittest.TestCase):
         result = self.run_cli("status")
         self.assertTrue(result["provider_errors"])
 
-    def test_legacy_change_feed_is_bounded_and_advisory_only(self):
+    def test_legacy_change_feed_is_bounded_and_advisory_only(self) -> None:
         feed = self.root / "feed.jsonl"
         feed.write_text("\n".join(json.dumps({"path": str(self.root / f"file{i}.py"), "ts": str(i)})
                                   for i in range(12)) + "\n")
@@ -198,7 +199,7 @@ class CLITests(unittest.TestCase):
         self.assertFalse(data["advisory_feed"][0]["authoritative"])
         self.assertEqual((feed.read_bytes(), feed.stat().st_mtime_ns), before)
 
-    def test_unreadable_ownership_fails_closed_as_native_json(self):
+    def test_unreadable_ownership_fails_closed_as_native_json(self) -> None:
         state = self.root / "state/state.json"
         state.parent.mkdir()
         state.write_text("invalid")
@@ -208,7 +209,7 @@ class CLITests(unittest.TestCase):
             "tool_input": {"file_path": str(self.root / "file.py")}})
         self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
 
-    def test_pretool_bad_or_missing_config_fails_closed(self):
+    def test_pretool_bad_or_missing_config_fails_closed(self) -> None:
         payload = {"hook_event_name": "PreToolUse", "session_id": "native-one",
                    "cwd": str(self.root), "tool_name": "Edit",
                    "tool_input": {"file_path": str(self.root / "file.py")}}
@@ -221,7 +222,7 @@ class CLITests(unittest.TestCase):
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertFalse((self.root / "state").exists())
 
-    def test_capture_instance_identity_must_match(self):
+    def test_capture_instance_identity_must_match(self) -> None:
         owner = self.run_cli("register", "--runtime", "claude", "--session", "native-owner",
                             "--cwd", str(self.root))
         result = self.run_cli("capture", "--runtime", "codex", "--session", "another-native",

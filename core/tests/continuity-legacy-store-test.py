@@ -14,8 +14,8 @@ from unittest.mock import patch
 
 INFRA = Path(__file__).resolve().parents[1] / "infra"
 sys.path.insert(0, str(INFRA))
-from continuity_store import ContinuityError, ContinuityStore
-from session_store import SessionStore
+from continuity_store import ContinuityError, ContinuityStore  # noqa: E402
+from session_store import SessionStore  # noqa: E402
 
 
 def claim_worker(root: str, owner: str, shell: bool, barrier: object, queue: object) -> None:
@@ -274,7 +274,7 @@ class LegacyStoreTests(unittest.TestCase):
         imported = next(iter(common.read()["instances"].values()))
         self.assertEqual((imported["pid"], imported["proc_start"]), (4321, "recorded-start"))
         peer = common.register("codex", "new-owner", self.root)
-        def evidence(pid, start=None):
+        def evidence(pid: int, start: str | None = None) -> dict[str, str]:
             return {"liveness": "dead" if pid == 4321 else "unknown"}
         with patch.dict(os.environ, {"CONTINUITY_CONFIG": str(config)}), \
              patch("continuity_store.process_evidence", side_effect=evidence):
@@ -288,7 +288,7 @@ class LegacyStoreTests(unittest.TestCase):
             state["shared_resource_locks"]["one-resource"] = {"session_id": "old-owner"}
         config, common = self.configure_bridge()
         peer = common.register("codex", "new-owner", self.root)
-        def evidence(pid, start=None):
+        def evidence(pid: int, start: str | None = None) -> dict[str, str]:
             return {"liveness": "dead" if pid == 4321 else "unknown"}
         with patch.dict(os.environ, {"CONTINUITY_CONFIG": str(config)}), \
              patch("continuity_store.process_evidence", side_effect=evidence):

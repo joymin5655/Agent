@@ -7,8 +7,10 @@ import multiprocessing
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
+from multiprocessing.queues import Queue
 from pathlib import Path
 from unittest.mock import patch
 
@@ -22,7 +24,7 @@ def snapshot(root: Path) -> dict:
             for p in root.rglob("*") if p.is_file()}
 
 
-def accept_worker(config: dict, state_root: str, instance_id: str, task_id: str, queue) -> None:
+def accept_worker(config: dict, state_root: str, instance_id: str, task_id: str, queue: Queue[object]) -> None:
     try:
         task = Tasks(config, ContinuityStore(state_root)).accept(instance_id, task_id)
         queue.put((True, task["owner_instance_id"]))
@@ -46,7 +48,7 @@ class TasksTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.temp.cleanup()
 
-    def test_artifacts_are_observations_not_checkpoints(self):
+    def test_artifacts_are_observations_not_checkpoints(self) -> None:
         import os
         project = str(self.project.resolve())
         root = Path(project) / "outputs"
@@ -371,7 +373,8 @@ class TasksTest(unittest.TestCase):
 
     def age(self, task_id: str, owner_id: str, task_days: float, owner_days: float) -> None:
         """Backdate the task's updated_at and its owner instance's last_seen_at."""
-        stamp = lambda days: (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+        def stamp(days: float) -> str:
+            return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
         path = self.tasks._task_path(task_id)
         record = json.loads(path.read_text())
         record["updated_at"] = stamp(task_days)
@@ -460,7 +463,10 @@ class TasksTest(unittest.TestCase):
                                       proc_start="b")["instance_id"]
         self.assertNotEqual(resumed, owner)
         dead = {"liveness": "dead", "proc_start": None, "reason": "pid_absent"}
-        by_pid = lambda live: (lambda pid, start: self.ALIVE if pid in live else dead)
+        def by_pid(live: set[int]) -> Callable[[int, str | None], dict[str, object]]:
+            def probe(pid: int, start: str | None) -> dict[str, object]:
+                return self.ALIVE if pid in live else dead
+            return probe
         with patch("continuity_tasks.process_evidence", side_effect=by_pid({222})), \
                 self.assertRaisesRegex(TaskError, "live or unverifiable in another instance"):
             self.tasks.resolve(self.receiver, row["task_id"], ["checked"], orphan=True)
@@ -483,7 +489,10 @@ class TasksTest(unittest.TestCase):
                                         project_root=self.project, pid=333,
                                         proc_start="c")["instance_id"]
         dead = {"liveness": "dead", "proc_start": None, "reason": "pid_absent"}
-        by_pid = lambda live: (lambda pid, start: self.ALIVE if pid in live else dead)
+        def by_pid(live: set[int]) -> Callable[[int, str | None], dict[str, object]]:
+            def probe(pid: int, start: str | None) -> dict[str, object]:
+                return self.ALIVE if pid in live else dead
+            return probe
         evidence = patch("continuity_store.process_evidence", return_value=self.ALIVE)
         # The resolver is not "another instance", but a third live one still is.
         with evidence, patch("continuity_tasks.process_evidence", side_effect=by_pid({222, 333})), \

@@ -18,7 +18,7 @@ from continuity_store import ContinuityError, ContinuityStore
 EVENT_LOG_LIMIT_BYTES = 20 * 1024 * 1024
 
 
-def process_identity(runtime):
+def process_identity(runtime: str) -> tuple[int | None, str | None]:
     """Identify a runtime ancestor when available. Unknown is not a dead process."""
     pid = os.getppid()
     for _ in range(20):
@@ -39,11 +39,11 @@ def process_identity(runtime):
     return None, None
 
 
-def _within(path, roots):
+def _within(path: Path, roots: list[Path]) -> bool:
     return any(path == root or root in path.parents for root in roots)
 
 
-def checkout_root(path):
+def checkout_root(path: Path) -> Path | None:
     directory = path if path.is_dir() else path.parent
     while not directory.exists() and directory.parent != directory:
         directory = directory.parent
@@ -57,18 +57,19 @@ def checkout_root(path):
     return None
 
 
-def _context(event, message):
+def _context(event: str, message: str) -> dict[str, object]:
     if event not in ("SessionStart", "UserPromptSubmit", "PostToolUse", "PreCompact"):
         return {"systemMessage": message}
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": message}}
 
 
-def _deny(message):
+def _deny(message: str) -> dict[str, object]:
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
             "permissionDecision": "deny", "permissionDecisionReason": message}}
 
 
-def _record(config, runtime, native_id, instance_id, event, outcome):
+def _record(config: dict[str, object], runtime: str, native_id: str, instance_id: str | None,
+            event: str, outcome: str) -> None:
     """Small diagnostic evidence: no tool arguments, outputs, or prompt bodies."""
     path = Path(config["state_dir"]) / "hook-events.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -87,7 +88,7 @@ def _record(config, runtime, native_id, instance_id, event, outcome):
         out.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
-def _start_prune(config):
+def _start_prune(config: dict[str, object]) -> None:
     """Start the daily archive of stopped instances in the background; the hook never waits."""
     from continuity import prune_due, write_prune_marker
     from continuity_store import now_iso
@@ -110,7 +111,7 @@ def _start_prune(config):
         start_new_session=True, close_fds=True)
 
 
-def _budget(config):
+def _budget(config: dict[str, object]) -> float:
     """Seconds a notice may take: finite, above zero, capped; bad values use the default."""
     try:
         value = float(config.get("notice_budget_seconds", 3.0))
@@ -121,7 +122,7 @@ def _budget(config):
     return min(value, 10.0)
 
 
-def _lock_row(lock):
+def _lock_row(lock: str | os.PathLike[str]) -> dict[str, object] | None:
     try:
         row = json.loads(Path(lock).read_text())
     except (OSError, ValueError):
@@ -129,7 +130,7 @@ def _lock_row(lock):
     return row if isinstance(row, dict) else None
 
 
-def _write_lock(lock, row, create):
+def _write_lock(lock: str | os.PathLike[str], row: dict[str, object], create: bool) -> None:
     """Whole-file lock content: never visible empty. `create` fails if the lock already exists."""
     lock = Path(lock)
     fd, temporary = tempfile.mkstemp(dir=lock.parent, prefix=".notice-lock-")
@@ -146,14 +147,14 @@ def _write_lock(lock, row, create):
             os.unlink(temporary)
 
 
-def _release(lock, pid):
+def _release(lock: str | os.PathLike[str], pid: int) -> None:
     """Remove the lock only when it still names this pid."""
     row = _lock_row(lock)
     if row and row.get("pid") == pid:
         Path(lock).unlink(missing_ok=True)
 
 
-def _claim_worker(state_dir):
+def _claim_worker(state_dir: str | os.PathLike[str]) -> Path | None:
     """One notice worker at a time. A lock whose holder is alive (or cannot be judged) is kept, even
     when old: a worker stuck on a stalled volume must not be joined by another each turn. A dead or
     unreadable holder is taken over. The takeover is best effort (two contenders can both see a dead
@@ -179,7 +180,7 @@ def _claim_worker(state_dir):
     return None
 
 
-def _read_line(proc, budget):
+def _read_line(proc: subprocess.Popen[bytes], budget: float) -> bytes | None:
     """Worker stdout up to a newline or EOF; None when the budget runs out. Touches no file system."""
     fd = proc.stdout.fileno()
     deadline = time.monotonic() + budget
@@ -195,7 +196,8 @@ def _read_line(proc, budget):
     return data
 
 
-def _notice(config, instance, cwd, event):
+def _notice(config: dict[str, object], instance: dict[str, object], cwd: Path,
+            event: str) -> dict[str, object]:
     # The notice is computed by a separate process so that a stalled external volume can never hold
     # this hook (or its exit) to the host timeout. Over budget, the turn gets no notice; the worker
     # is left alone to fill the cache for the next turn.
@@ -249,7 +251,7 @@ def _notice(config, instance, cwd, event):
     return _deliver(config, instance, event, row["compact"], row["digest"])
 
 
-def run_notice_worker(lock, cwd, instance_id):
+def run_notice_worker(lock: str | os.PathLike[str], cwd: str, instance_id: str) -> int:
     """Child side: compute, free the lock, then print one JSON line. It never writes delivery records."""
     try:
         row = _lock_row(lock)
@@ -273,7 +275,7 @@ def run_notice_worker(lock, cwd, instance_id):
     return 0
 
 
-def _compute(config, instance_id, cwd):
+def _compute(config: dict[str, object], instance_id: str, cwd: Path) -> tuple[dict[str, object], str]:
     from continuity import project_root, view
     store = ContinuityStore(config["state_dir"])
     project = project_root(cwd)
@@ -303,7 +305,8 @@ def _compute(config, instance_id, cwd):
     return compact, digest
 
 
-def _deliver(config, instance, event, compact, digest):
+def _deliver(config: dict[str, object], instance: dict[str, object], event: str,
+             compact: dict[str, object], digest: str) -> dict[str, object]:
     seen = Path(config["state_dir"]) / "delivery" / (instance["instance_id"] + ".json")
     if seen.exists() and json.loads(seen.read_text()).get("digest") == digest:
         return {}
@@ -320,7 +323,7 @@ def _deliver(config, instance, event, compact, digest):
     return _context(event, text)
 
 
-def _targets(payload, cwd):
+def _targets(payload: dict[str, object], cwd: Path) -> list[Path]:
     tool = payload.get("tool_name", "")
     args = payload.get("tool_input") or {}
     if not isinstance(args, dict):
@@ -342,7 +345,7 @@ def _targets(payload, cwd):
     return []
 
 
-def handle(config, runtime, payload):
+def handle(config: dict[str, object], runtime: str, payload: dict[str, object]) -> dict[str, object]:
     from continuity import project_root
     native = payload.get("session_id")
     event = payload.get("hook_event_name") or payload.get("event", "")

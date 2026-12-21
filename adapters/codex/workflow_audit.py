@@ -16,12 +16,13 @@ import re
 import stat
 import sys
 import time
+import types
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import adapter
-from workflow_hook import normalize_payload
+import adapter  # noqa: E402
+from workflow_hook import normalize_payload  # noqa: E402
 
 ALIASES = {
     "exec_command": "Bash", "functions.exec_command": "Bash",
@@ -35,7 +36,7 @@ ALIASES = {
 }
 
 
-def _load(path: str, name: str):
+def _load(path: str, name: str) -> types.ModuleType:
     source = Path(path)
     if not source.is_absolute() or not source.is_file():
         raise ValueError("policy source is unavailable")
@@ -79,7 +80,7 @@ def events_of(entries: list[dict], cwd: str) -> tuple[list[tuple[str, dict]], bo
     return events, unknown
 
 
-def recent_question(entries: list[dict], choice) -> bool:
+def recent_question(entries: list[dict], choice: object) -> bool:
     """Use the source policy's tool-call window; patch files are one native call."""
     window = getattr(choice, "ask_window", lambda: 2)()
     names = getattr(choice, "ASK_TOOLS", ("AskUserQuestion", "ExitPlanMode"))
@@ -123,7 +124,7 @@ def analyze(config: dict, payload: dict) -> dict:
     asked = recent_question(turn, choice)
     checks, messages, blocking = [], [], False
 
-    def record(name, fired, mode, instruction, *, unverified=False):
+    def record(name: str, fired: object, mode: str, instruction: str, *, unverified: bool = False) -> None:
         nonlocal blocking
         outcome = "unverified" if unverified else "flag" if fired else "clear"
         checks.append({"policy": name, "outcome": outcome, "mode": mode})
