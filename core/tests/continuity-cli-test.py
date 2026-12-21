@@ -179,6 +179,115 @@ class CLITests(unittest.TestCase):
                               "--evidence", "fixture verified elsewhere", "--orphan", expected=1)
         self.assertIn("live or unverifiable", result["error"])
 
+    def test_status_live_keeps_only_sessions_that_may_still_work(self) -> None:
+        """--live hides ended, stopped and other-project sessions with their claims; the default
+        view (read by sweepers and movers as a full liveness map) stays unfiltered."""
+        project, other = self.root / "proj", self.root / "other"
+        for folder in (project / "a", project / "b", project / "c", other):
+            folder.mkdir(parents=True)
+
+        def register(cwd: Path, *extra: str) -> str:
+            return self.run_cli("register", "--runtime", "claude", "--session", cwd.name,
+                                "--cwd", str(cwd), *extra)["instance_id"]
+
+        live = register(project / "a", "--project", str(project))
+        ended = register(project / "b", "--project", str(project))
+        stopped = register(project / "c", "--project", str(project))
+        elsewhere = register(other)
+        for instance in (live, stopped, elsewhere):
+            self.run_cli("claim", "--instance", instance)
+        self.run_cli("close", "--instance", ended)
+        state_file = self.root / "state" / "state.json"
+        state = json.loads(state_file.read_text())
+        state["instances"][stopped].update(pid=2 ** 22 + 7, proc_start="Thu Jan  1 00:00:00 2026")
+        state_file.write_text(json.dumps(state))
+
+        def ids(data: dict[str, object]) -> set[str]:
+            return {row["instance_id"] for row in data["sessions"]}
+
+        full = self.run_cli("status", "--project", str(project))
+        self.assertEqual(ids(full), {live, ended, stopped, elsewhere})
+        self.assertEqual(len(full["claims"]), 3)
+        self.assertNotIn("omitted", full)
+        self.assertNotIn("full_view", full)
+
+        scoped = self.run_cli("status", "--project", str(project), "--live")
+        self.assertEqual(ids(scoped), {live})
+        self.assertEqual(set(scoped["claims"]), {f"checkout:{(project / 'a').resolve()}"})
+        self.assertEqual(scoped["omitted"]["sessions"], 3)
+        self.assertEqual(scoped["omitted"]["claims"], 2)
+
+        everywhere = self.run_cli("status", "--live")
+        self.assertEqual(ids(everywhere), {live, elsewhere})
+        self.assertEqual(len(everywhere["claims"]), 2)
+        self.assertEqual(everywhere["omitted"]["sessions"], 2)
+
+        # A claim whose owner the store no longer holds still refuses overlapping claims.
+        state = json.loads(state_file.read_text())
+        del state["instances"][elsewhere]
+        state_file.write_text(json.dumps(state))
+        orphan = self.run_cli("status", "--project", str(project), "--live")
+        self.assertIn(f"checkout:{other.resolve()}", orphan["claims"])
+
+    def test_status_live_project_scope_matches_the_hook_and_keeps_refusing_claims(self) -> None:
+        """A project's --live view matches sessions by alias or by a checkout inside it (legacy
+        rows through a linked path too), keeps its own overlaps, and keeps other projects' claims
+        that still refuse a claim here: a shared name, or a checkout above the project."""
+        up = self.root / "up"
+        project, mirror, other = up / "proj", self.root / "mirror", self.root / "other"
+        for folder in (project / "x", project / "y", mirror, other / "m", other / "n",
+                       other / "g", self.root / "z", self.root / "outer" / "tree"):
+            folder.mkdir(parents=True)
+        worktree = project / ".worktrees" / "w"
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+        subprocess.run(["git", "-C", str(project), "worktree", "add", "-q", "--orphan", "-b", "w",
+                        str(worktree)], check=True, capture_output=True)
+        (self.root / "link").symlink_to(project)
+        registry = self.root / "registry"
+        registry.mkdir()
+        for name, cwd in (("legacy-here", self.root / "link" / "x"), ("legacy-mirror", mirror),
+                          ("legacy-away", other)):
+            (registry / f"{name}.json").write_text(
+                json.dumps({"sessionId": name, "pid": 0, "cwd": str(cwd)}))
+        self.settings.update(artifact_aliases={str(mirror.resolve()): str(project.resolve())},
+                             session_globs=[str(registry / "*.json")])
+        self.save()
+
+        def register(cwd: Path, root: Path) -> str:
+            return self.run_cli("register", "--runtime", "claude", "--session", cwd.name,
+                                "--cwd", str(cwd), "--project", str(root))["instance_id"]
+
+        inside = register(project / "x", self.root / "z")  # another project root, checkout here
+        peer, peer2 = register(project / "y", project), register(project, project)
+        aliased = register(self.root / "outer" / "tree", mirror)  # a worktree outside its repo
+        above, sharer, away = register(up, up), register(other / "m", other), register(other / "n", other)
+        gone, outer = register(other / "g", other), register(self.root / "outer", self.root / "outer")
+        self.run_cli("claim", "--instance", above)
+        self.run_cli("claim", "--instance", outer)
+        self.run_cli("claim", "--instance", sharer, "render-queue")
+        self.run_cli("claim", "--instance", gone, "old-queue")
+        self.run_cli("claim", "--instance", away)
+        state_file = self.root / "state" / "state.json"
+        state = json.loads(state_file.read_text())
+        for instance in (peer, peer2, sharer, away):
+            state["instances"][instance]["changed_paths"] = ["f.py"]
+        state["instances"][gone].update(pid=2 ** 22 + 7, proc_start="Thu Jan  1 00:00:00 2026")
+        state_file.write_text(json.dumps(state))
+
+        # The same project asked for by its folder, an alias of it or one of its worktrees.
+        for query in (project, mirror, worktree):
+            view = self.run_cli("status", "--project", str(query), "--live")
+            self.assertEqual({row["instance_id"] for row in view["sessions"]},
+                             {inside, peer, peer2, aliased}, query)
+            self.assertEqual({row["native_id"] for row in view["legacy_sessions"]},
+                             {"legacy-here", "legacy-mirror"}, query)
+            self.assertEqual(set(view["claims"]),
+                             {f"checkout:{up.resolve()}", f"checkout:{(self.root / 'outer').resolve()}",
+                              "shared:render-queue"}, query)
+            self.assertEqual([set(row["instances"]) for row in view["overlaps"]], [{peer, peer2}])
+            self.assertEqual(view["omitted"], {"sessions": 5, "claims": 2, "legacy_sessions": 1,
+                                               "overlaps": 1}, query)
+
     def test_corrupt_provider_is_reported_as_unverified(self) -> None:
         registry = self.root / "registry.json"
         registry.write_text("[]")
