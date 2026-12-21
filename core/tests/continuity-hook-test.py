@@ -565,6 +565,13 @@ class SlimNoticeTests(unittest.TestCase):
         _, after = self.compute()
         self.assertNotEqual(before, after)
 
+    def test_warnings_come_before_long_lists_so_the_cap_keeps_them(self):
+        compact, _ = self.compute()
+        keys = list(compact)
+        for short in ("provider_errors", "advisory_feed", "claims"):
+            self.assertLess(keys.index(short), keys.index("sessions"))
+            self.assertLess(keys.index(short), keys.index("tasks"))
+
     def test_delivered_text_is_capped(self):
         from continuity_hook import _deliver
         compact = {"tasks": [{"title": "x" * 5000}]}

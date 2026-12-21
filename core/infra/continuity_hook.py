@@ -287,13 +287,14 @@ def _compute(config, instance_id, cwd):
     # The digest decides re-delivery: leave out what changes every turn (a peer's turn_state,
     # liveness, task timestamps and evidence) so the notice returns only when the work changes.
     tasks = [{k: t.get(k) for k in ("task_id", "title", "status", "next_action")} for t in data["tasks"][:7]]
+    # Short warnings first: the delivered text is cut at the cap, so the long lists go last.
     compact = {**({"unlinked_project_activity": data["unlinked_project_activity"]}
                   if data.get("unlinked_project_activity") else {}),
-               "sessions": [{k: s.get(k) for k in ("runtime", "native_id", "intent", "summary")}
-                             for s in sessions[:8]], "tasks": tasks,
-               "claims": {k: v for k, v in data["claims"].items() if k == "checkout:" + str(cwd)},
+               "provider_errors": data["provider_errors"],
                "advisory_feed": data["advisory_feed"],
-               "provider_errors": data["provider_errors"]}
+               "claims": {k: v for k, v in data["claims"].items() if k == "checkout:" + str(cwd)},
+               "sessions": [{k: s.get(k) for k in ("runtime", "native_id", "intent", "summary")}
+                             for s in sessions[:8]], "tasks": tasks}
     digest = hashlib.sha256(json.dumps(compact, sort_keys=True, default=str).encode()).hexdigest()
     return compact, digest
 
