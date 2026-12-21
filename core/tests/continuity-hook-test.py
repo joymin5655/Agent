@@ -522,5 +522,64 @@ class NoticeBudgetTests(unittest.TestCase):
         self.assertTrue(self.wait_for_no_worker())
 
 
+class SlimNoticeTests(unittest.TestCase):
+    """The notice is re-sent only when the work changes, and stays short."""
+
+    def setUp(self):
+        from continuity_tasks import Tasks
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name).resolve()
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        self.config = {"state_dir": str(self.root / "state"), "managed_roots": [str(self.repo)],
+                       "handoff_dir": str(self.root / "handoff")}
+        self.store = ContinuityStore(self.config["state_dir"])
+        self.tasks = Tasks(self.config, self.store)
+        self.me = self.store.register("claude", "me", self.repo, project_root=self.repo)["instance_id"]
+        self.peer = self.store.register("codex", "peer", self.repo, project_root=self.repo)["instance_id"]
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def compute(self):
+        from continuity_hook import _compute
+        return _compute(self.config, self.me, self.repo)
+
+    def test_peer_turn_state_does_not_resend_the_notice(self):
+        _, before = self.compute()
+        self.store.checkpoint(self.peer, turn_state="running")
+        compact, after = self.compute()
+        self.assertEqual(before, after)
+        for session in compact["sessions"]:
+            self.assertNotIn("turn_state", session)
+            self.assertNotIn("liveness", session)
+
+    def test_tasks_carry_title_and_next_action_only(self):
+        row = self.tasks.checkpoint(self.peer, title="ship it", next_action="run tests",
+                                    summary="long summary " * 50, evidence=[str(self.repo / "plan.md")])
+        compact, before = self.compute()
+        self.assertEqual(compact["tasks"], [{"task_id": row["task_id"], "title": "ship it",
+                                             "status": "in_progress", "next_action": "run tests"}])
+        self.tasks.checkpoint(self.peer, task_id=row["task_id"], next_action="merge")
+        _, after = self.compute()
+        self.assertNotEqual(before, after)
+
+    def test_warnings_come_before_long_lists_so_the_cap_keeps_them(self):
+        compact, _ = self.compute()
+        keys = list(compact)
+        for short in ("provider_errors", "advisory_feed", "claims"):
+            self.assertLess(keys.index(short), keys.index("sessions"))
+            self.assertLess(keys.index(short), keys.index("tasks"))
+
+    def test_delivered_text_is_capped(self):
+        from continuity_hook import _deliver
+        compact = {"tasks": [{"title": "x" * 5000}]}
+        out = _deliver(self.config, {"instance_id": self.me}, "UserPromptSubmit", compact, "d1")
+        text = out["hookSpecificOutput"]["additionalContext"]
+        self.assertLessEqual(len(text), 1600)
+        self.assertIn("[View truncated", text)
+
+
 if __name__ == "__main__":
     unittest.main()
