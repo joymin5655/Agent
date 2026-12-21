@@ -568,9 +568,31 @@ class SlimNoticeTests(unittest.TestCase):
     def test_warnings_come_before_long_lists_so_the_cap_keeps_them(self):
         compact, _ = self.compute()
         keys = list(compact)
-        for short in ("provider_errors", "advisory_feed", "claims"):
+        for short in ("provider_errors", "claims"):
             self.assertLess(keys.index(short), keys.index("sessions"))
             self.assertLess(keys.index(short), keys.index("tasks"))
+        # The legacy feed is advisory only: it goes last so it never pushes the task list out.
+        self.assertEqual(keys[-1], "advisory_feed")
+
+    def test_own_edits_are_left_out_of_the_feed_and_do_not_resend(self):
+        import continuity
+        real_view = continuity.view
+
+        def view_with(feed):
+            def fake(*a, **k):
+                data = real_view(*a, **k)
+                data["advisory_feed"] = feed
+                return data
+            return fake
+
+        peer_edit = {"ts": "t1", "sid8": "peer0000", "path": "/x", "tool": "Edit"}
+        with patch("continuity.view", view_with([peer_edit])):
+            _, before = self.compute()
+        own = [{"ts": "t2", "sid8": "me", "path": "/y", "tool": "Edit"}]
+        with patch("continuity.view", view_with([peer_edit] + own)):
+            compact, after = self.compute()
+        self.assertEqual(compact["advisory_feed"], [peer_edit])
+        self.assertEqual(before, after)
 
     def test_delivered_text_is_capped(self):
         from continuity_hook import _deliver

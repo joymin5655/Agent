@@ -287,14 +287,18 @@ def _compute(config, instance_id, cwd):
     # The digest decides re-delivery: leave out what changes every turn (a peer's turn_state,
     # liveness, task timestamps and evidence) so the notice returns only when the work changes.
     tasks = [{k: t.get(k) for k in ("task_id", "title", "status", "next_action")} for t in data["tasks"][:7]]
-    # Short warnings first: the delivered text is cut at the cap, so the long lists go last.
+    # The legacy feed only carries an 8-character session label; drop this session's own edits
+    # (display filter, not identity) so they neither fill the notice nor re-send it.
+    own = next((s.get("native_id") or "" for s in data["sessions"] if s.get("instance_id") == instance_id), "")
+    feed = [a for a in data["advisory_feed"] if not own or a.get("sid8") != own[:8]]
+    # Short warnings first and the advisory-only feed last: the delivered text is cut at the cap.
     compact = {**({"unlinked_project_activity": data["unlinked_project_activity"]}
                   if data.get("unlinked_project_activity") else {}),
                "provider_errors": data["provider_errors"],
-               "advisory_feed": data["advisory_feed"],
                "claims": {k: v for k, v in data["claims"].items() if k == "checkout:" + str(cwd)},
                "sessions": [{k: s.get(k) for k in ("runtime", "native_id", "intent", "summary")}
-                             for s in sessions[:8]], "tasks": tasks}
+                             for s in sessions[:8]], "tasks": tasks,
+               "advisory_feed": feed}
     digest = hashlib.sha256(json.dumps(compact, sort_keys=True, default=str).encode()).hexdigest()
     return compact, digest
 
