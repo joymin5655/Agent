@@ -124,7 +124,10 @@ def repo_root():
             stderr=subprocess.DEVNULL,
         ).decode().strip()
     except Exception:
-        return os.getcwd()
+        try:
+            return os.getcwd()
+        except OSError:  # unreadable or removed working folder: nothing to guard
+            return ""
 
 
 def session_id():
@@ -233,6 +236,8 @@ def main():
         sys.exit(0)
 
     root = repo_root()
+    if not root:
+        sys.exit(0)
 
     # Risk-area whitelist
     for pat, area in guard_patterns(root):

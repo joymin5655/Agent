@@ -173,6 +173,17 @@ R=$(armed_repo); P=$(fresh_repo); write_cfg "$P" "$CFG"
 OUT=$(cd "$R" && printf '%s' '{"tool_input":{"file_path":"src/vault/k.ts"}}' | AGENT_PROJECT_DIR="$P" AGENT_TDD_GUARD_MODE=block python3 "$HOOK" 2>/dev/null)
 [[ -z "$OUT" ]]; check "agent-project-dir-config-root" $?
 
+# unreadable working folder: git fails and os.getcwd() raises — the hook must stay a silent
+# exit 0 (its header promises "Exit always 0"), not a traceback with exit 1.
+G="$TMP_ROOT/gone"; mkdir -p "$G"
+OUT=$(printf '%s' '{"tool_input":{"file_path":"src/foo.ts"}}' | G="$G" HOOK="$HOOK" AGENT_TDD_GUARD_MODE=block python3 -c '
+import os, runpy, sys
+os.chdir(os.environ["G"]); os.rmdir(os.environ["G"])
+sys.argv = [os.environ["HOOK"]]
+runpy.run_path(os.environ["HOOK"], run_name="__main__")' 2>&1)
+RC=$?
+[[ "$RC" -eq 0 && -z "$OUT" ]]; check "unreadable-cwd-exit0-silent" $?
+
 echo
 echo "=== Results: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]
