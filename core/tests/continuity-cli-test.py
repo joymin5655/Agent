@@ -36,6 +36,19 @@ class CLITests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stderr)
         return json.loads(result.stdout if expected == 0 else result.stderr)
 
+    def test_unreadable_working_directory_does_not_break_other_commands(self):
+        """A hook can start in a folder the process may not read; only register needs it."""
+        gone = self.root / "gone"
+        gone.mkdir()
+        script = ("import os, runpy, sys; os.chdir(sys.argv[1]); os.rmdir(sys.argv[1]); "
+                  "sys.argv = sys.argv[2:]; sys.path.insert(0, os.path.dirname(sys.argv[0])); "
+                  "runpy.run_path(sys.argv[0], run_name='__main__')")
+        result = subprocess.run([sys.executable, "-c", script, str(gone), str(CLI),
+                                 "--config", str(self.config), "status"],
+                                capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("sessions", json.loads(result.stdout))
+
     def _stop_all(self):
         """Make every registered instance a stopped one: no such process, last seen long ago."""
         state_file = self.root / "state" / "state.json"

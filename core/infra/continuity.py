@@ -169,7 +169,7 @@ def main(argv=None):
     p = sub.add_parser("register")
     p.add_argument("--runtime", choices=("claude", "codex"), required=True)
     p.add_argument("--session", required=True)
-    p.add_argument("--cwd", default=os.getcwd())
+    p.add_argument("--cwd")  # resolved only by register: other commands must still run when the working folder is unreadable
     p.add_argument("--project")
     p.add_argument("--pid", type=int)
     p.add_argument("--proc-start")
@@ -247,8 +247,9 @@ def main(argv=None):
         elif args.command == "search":
             result = tasks.search(args.query, args.project)
         elif args.command == "register":
-            result = store.register(args.runtime, args.session, args.cwd,
-                                    project_root=args.project or project_root(args.cwd), pid=args.pid,
+            cwd = args.cwd or os.getcwd()
+            result = store.register(args.runtime, args.session, cwd,
+                                    project_root=args.project or project_root(cwd), pid=args.pid,
                                     proc_start=args.proc_start, instance_id=args.instance,
                                     parent_id=args.parent_id)
         elif args.command == "checkpoint":
