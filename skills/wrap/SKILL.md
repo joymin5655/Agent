@@ -119,7 +119,9 @@ d. **Review-tier check** — run the review-cadence script, resolved from the
    - **tier 1** (exit 5, the common case) → if no review artifact exists for
      this diff (the same `reviews.jsonl` diff_key / degrade-note check
      above), add a non-blocking advisory line recommending one
-     `code-reviewer` pass before committing. Advisory, not a gate abort —
+     `code-reviewer` pass before committing. When dispatching it, pass the team rules:
+     `python3 "${CLAUDE_PLUGIN_ROOT}/core/infra/review-md.py" rules --repo . --base <merge-base with the default branch>`
+     (omit when rc 4) as a `TEAM RULES (base <sha>)` block in the prompt. Advisory, not a gate abort —
      same convention as the tier-2 line: the user can proceed anyway.
    - **tier 0** (exit 0, skip — docs-only or ≤`AGENT_REVIEW_SKIP_LINES`
      non-risk code lines) → proceed, printing one line noting the tier-0
@@ -166,18 +168,26 @@ Only if push happened.
 
 ```bash
 gh pr create --title "<title>" --body "$(cat <<'EOF'
+## Intent
+<what this changes, why now, what breaks if it is not done>
+
 ## Summary
-- …
 - …
 
 ## Test plan
-- [ ] …
-- [ ] …
+<exact commands run -> result; domain checks a human should do>
+
+## Screenshots
+<UI changes only; omit otherwise>
+
+## Risk
+<the `risk=` field of `core/infra/review-tier.sh` output>
 EOF
 )"
 ```
 
-Title: short (≤ 70 chars). Body: summary + test plan.
+Title: short (≤ 70 chars). Body: the five sections above (Intent, Summary, Test plan,
+Screenshots for UI changes only, Risk).
 
 ### 5. Report
 

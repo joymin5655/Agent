@@ -71,11 +71,22 @@ For any new hook in `core/hooks/`, write a reproduce test in `core/tests/<name>-
 - Branch naming: `<agent>/<task-slug>` (e.g., `codex/add-pre-pr-hook`, `claude/fix-supervisor-race`)
 - Push to your own branch, never to `main`
 - Open a PR with full description: what, why, how tested, before/after
+- A PR that changes `skills/**` or `extras/skills/**` runs `python3 evals/plugin/regress.py`
+  locally before merge (it checks the changed skills that have eval cases; skills without
+  cases are reported as skipped) and pastes its summary into the PR body. Advisory, not a
+  merge gate; it calls a model, so CI never runs it.
 - Merge: the repository owner's supervisor agent may squash-merge planned work (an
   owner-approved plan or a direct owner request) once CI passes and the review ladder
-  (`core/infra/review-tier.sh`) is satisfied. PRs that change hooks, guards, permission
-  policy, or release/deploy configuration wait for human review + merge.
-  Other contributors' agents never merge.
+  (`core/infra/review-tier.sh`) is satisfied, and only after an independent reviewer and a
+  second reviewer from a different AI vendor than the change's author both approve the same
+  head commit. PRs that change hooks, guards, or permission policy additionally need the
+  strongest available model as the independent reviewer. PRs that change release/deploy
+  configuration (CI workflows, deploy-service settings, release scripts) follow the same path
+  when the repository belongs to the owner's own account or an organization only the owner
+  administers, unless the change adds or alters secrets, permissions, or privileged triggers.
+  Those changes, release/deploy configuration in any other organization, and merges into
+  release/production branches wait for human review + merge. Other contributors' agents never
+  merge.
 
 ---
 

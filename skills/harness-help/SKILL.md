@@ -38,6 +38,8 @@ trivial work out by design.
 
 - **`/council-review [--staged|--head|<range>]`** — multi-vendor second opinion on a
   diff (Claude reviewer plus codex/gemini lanes), synthesized with citation checks.
+- **`/review-md`** — create or refresh the root `REVIEW.md` (team review rules with
+  evidence) and the generated `review-history.md`; reviewers read it from the base branch.
 - **`/project-init`** (command) — scaffold a consumer project with
   `CLAUDE.md`, rules, and `gitleaks.toml`.
 - **Security** — diff-level security review is the `security-reviewer` agent

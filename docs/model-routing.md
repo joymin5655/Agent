@@ -29,6 +29,15 @@ maintainer decision below. The exact model alias behind each class still lives o
 consumer — an agent's `model:` frontmatter, an adapter's tier file — never
 here.
 
+**Fable policy (maintainer decision 2026-11-18).** Fable-class models are not a
+default anywhere: they cost a lot and spend a large share of the weekly
+subscription limit. The main session runs Opus; a task that truly needs Fable
+is put to the user first and only then run. A subagent dispatch that asks for
+`model: fable` is meant to be confirmed by the user before it runs — that
+confirmation device belongs to the user's personal harness layer, not to this
+public source. The TOP-F row above is therefore a reservation, never an
+automatic choice.
+
 **Effort before tier-up.** Before promoting a task one rung, raise the effort
 dial *within* the rung first. A MID model at high effort beats a TOP model at
 low effort for most bounded tasks, at a fraction of the cost. Frontier-model
@@ -76,7 +85,8 @@ The tier assignment:
 
 Synthesis of subagent results stays in the main loop (TOP — orchestration
 judgment). `core/hooks/model-routing-observer.py` records every Task/Agent
-dispatch's verdict (`override` / `pinned_specialist` / `inherit_top`) to
+dispatch's verdict (`override` / `pinned_specialist` / `inherit_top`; lifecycle
+rows are `unclassified`) to
 `.agent/logs/model-routing.jsonl`, so this convention is measured, not assumed.
 `core/infra/manager-audit.sh` (consumed by `/manager-audit`) audits those
 records after a supervise run — TOP-inherit leaks, floor violations, and a
@@ -202,7 +212,7 @@ governs promoting effort before promoting tier):
 | `/supervise` implementation waves | low → medium | A wave dispatched against an approved, concrete plan is spec-gated work — the plan already forecloses most hidden edge cases; promote to medium only for a wave with no prior spec-gate pass |
 | Code review (`code-reviewer`, council lanes) | high | Reviewing is exactly the "hidden edge case" shape the vendor study measured gains in — a shallow pass misses the defect it exists to catch |
 | `/verify-completion` terminal verdict | high | A refute-by-default judge that verifies at low effort silently degrades into a rubber stamp — the gate's entire value is in the verification budget |
-| Security review (`security-reviewer`) | high | Pinned `opus` @ `high` by a 2026-10-16 maintainer decision: latency vs benefit — security review passes took 22–26 min at fable @ max. History: the 2026-09-26 `max` pin rested on the vendor study's largest measured gain in this domain (64%→87%) and was the one TOP-F reservation; a missed finding is still a security incident, so `high` effort stays and the tier stays TOP (see The ladder) |
+| Security review (`security-reviewer`) | high | Pinned `opus` @ `high` by a 2026-10-16 maintainer decision: latency vs benefit — security review passes took 22–26 min at fable @ max. History: the 2026-09-26 `max` pin rested on the vendor study's largest measured gain in this domain (64%→87%) and was the one TOP-F reservation; a missed finding is still a security incident, so `high` effort stays and the tier stays TOP (see The ladder). Later changes to this row's model or effort are recorded in the routing-table update log (`~/.agent/logs/model-radar.jsonl`, see Currency log) |
 
 **Advisory nudge.** `core/hooks/model-routing-advisor.py` adds one short note
 (inside its single `additionalContext` object, combined with the missing-`model`
@@ -231,7 +241,7 @@ just what this doc recommends.
 | Claude Code — judgment unpinned / per-call MID (execution dispatch) & LOW overrides; coordination-cost check and worker-reuse (cache) | Convention, documented not CI-checked (frontmatter *absence*, call-time overrides, and call-time reuse-vs-spawn choices are not statically verifiable) | `skills/supervise/SKILL.md` Model policy |
 | Claude Code — decision-time reminder | `model-routing-advisor.py` (PreToolUse Task/Agent), advisory: one-line `additionalContext` nudge, never blocks, decision stays with the dispatcher | `core/hooks/model-routing-advisor.py`, `docs/gate-registry.md` GATE model-routing-advisor |
 | Claude Code — accumulation-time reminder | Retired 2026-10 (unregistered; script kept under `legacy/top-edit-advisor/`) | `legacy/top-edit-advisor/README.md` |
-| Codex CLI | GPT-6 named profiles (per-profile config files): `quick` = LOW (`gpt-6-luna` @ low effort), default = MID (`gpt-6-sol` @ medium effort), `deep` = TOP (`gpt-6-astra` @ xhigh effort); `model_reasoning_effort` is the effort dial | `adapters/codex/codex-config.toml.template` + `quick.config.toml.template` / `deep.config.toml.template` |
+| Codex CLI | GPT-6 named profiles (per-profile config files): `quick` = LOW (`gpt-6-luna` @ low effort), `mid` = MID (`gpt-6.1-sol` @ medium effort, pinned like the other two), `deep` = TOP (`gpt-6.1-sol` @ high effort); `model_reasoning_effort` is the effort dial; all three set `[features] fast_mode = false` / `ultrafast_mode = false` so worker lanes run at standard speed instead of inheriting an interactive Fast `service_tier` | `adapters/codex/codex-config.toml.template` + `quick.config.toml.template` / `mid.config.toml.template` / `deep.config.toml.template` |
 | Antigravity (the live gemini lane) | Tiers keyed by model ID in a single tiers file the antigravity-worker resolves per call — MID/TOP entries, moved from the vendor-owned directory to a harness-owned path so an agy CLI reinstall can't silently reset the pin; `--effort` flag optional alongside the tier's own baked-in reasoning level | `~/.agent/antigravity-tiers.json` (installed from `adapters/antigravity/antigravity-tiers.json.template`), `adapters/antigravity/antigravity-worker.sh` |
 | Claude Code — purpose launchers | Session-start human choice of tier (`claude-build`/`claude-quick`/`claude-research`); a launcher presets the model before the session exists — the allowed side of the no-runtime-switching line | `adapters/claude-code/launchers/`, `docs/launchers.md` |
 
@@ -250,10 +260,22 @@ opinion** — a different vendor's model judging the same diff or claim, so a
 shared blind spot doesn't survive review.
 
 - **SSOT (machine-readable): `core/infra/backends.json`** — role → backend →
-  CLI argv. Roles shipped: `second-opinion-review` and `second-opinion-verify`
-  (codex, no fallback — an absent lane is reported absent, never substituted),
-  `third-opinion-review` (gemini) and `cross-review` (codex, falls back to the
-  host's `claude` CLI — see "Cross-company review" below).
+  CLI argv. Roles shipped: `second-opinion-review`
+  (codex, the 3rd and final review opinion) and `second-opinion-verify`
+  (gemini TOP, claim and evidence piped on stdin; falls back to codex only when
+  Gemini cannot run — what happens after a Codex answer is decided then),
+  `third-opinion-review` (gemini TOP, the council's 2nd review opinion), `review-google`
+  (gemini MID, the routine external review outside the council, so the policy's MID account
+  order applies; no fallback) and `cross-review` (codex, falls back to the
+  host's `claude` CLI — see "Cross-company review" below). `research-google`
+  (gemini, MID, `args_extra: ["--web"]`, no fallback, not a council voting lane)
+  is open-web research and fact-checking with cited URLs: the antigravity worker's
+  `--web` mode lets web search through to agy's own
+  permission rules and denies every other tool (URL reads are off until measured; no
+  local files); the default
+  review mode denies all tools. Its prompt leaves the machine, so it carries no
+  credentials, customer data or private code. The worker also refuses Argon model
+  ids (separately metered) anywhere in its tiers file.
   Model names deliberately never appear in the registry or the dispatcher: each
   vendor's adapter profile owns its tier (the rows above — `codex --profile
   deep` is the TOP-tier reasoning profile; the antigravity worker pins its
@@ -332,7 +354,16 @@ shared blind spot doesn't survive review.
   cap is the user's own decision in the policy. Any other exit, a hang past
   `AGENT_WORKER_POLICY_TIMEOUT_S` (default 30; the policy runs as its own process group
   and the whole group is killed) or a command that is set but not callable fails closed
-  (exit 3), YES or not. With no policy set, `AGENT_WORKER_YES=1` is the only approval.
+  (exit 3), YES or not. A backend with `"account_slots": true` (the `gemini` lane) is asked
+  with `--accounts` appended; the policy may then add `"account": "<name>"` to its exit-0
+  JSON, which reaches only that candidate's preflight and worker as `AGENT_WORKER_ACCOUNT`
+  (see `adapters/antigravity/README.md` "Accounts"); a malformed name fails closed (exit 3).
+  The `codex` lane also sets `"account_slots": true` and declares `"account_home"`
+  (`CODEX_HOME`, prefix `.codex-`): a picked account `<name>` runs that candidate's preflight
+  and worker with `CODEX_HOME=$HOME/.codex-<name>` after the directory passes the ownership /
+  mode / no-symlink checks, else the candidate is unavailable (`adapters/codex/README.md`
+  "Accounts"). A policy therefore has to accept `--accounts` on the `openai` lane too.
+  With no policy set, `AGENT_WORKER_YES=1` is the only approval.
   An `anthropic` backend is not asked only while it is plainly the host's own
   subscription: the registry is the shipped one (`AGENT_BACKENDS_FILE` empty or that same
   file) and none of `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`,
@@ -383,8 +414,11 @@ shared blind spot doesn't survive review.
   the built-in tools to Read, Grep and Glob, and `--strict-mcp-config` with no
   `--mcp-config` loads no MCP server. The subscription login still works with this set;
   `--bare` does not read it and is not used. Review roles carry `"readonly": true`, which
-  gives a codex backend `--sandbox read-only` ahead of the role's own args; a sandbox
-  argument of the role's own, in any spelling (`-s`, `--sandbox[=…]`, `-c sandbox_mode=…`,
+  gives a codex backend `--sandbox read-only` and `--skip-git-repo-check` (unless the
+  backend's cmd, tier args or the role's own args carry it) ahead of the role's own args,
+  and a fixed one-line isolation preamble leading the lane's stdin (a per-call copy:
+  preamble, blank line, original prompt; no positional prompt); a sandbox argument of the
+  role's own, in any spelling (`-s`, `--sandbox[=…]`, `-c sandbox_mode=…`,
   `--config=sandbox_mode=…`, `-csandbox_mode=…`), is a registry error (exit 2). The worker,
   and its preflight, get `AGENT_LANE=<role>` in their environment. Captures and ledger
   rows are created owner-only (`umask 077`), and each run that writes a capture also tries
@@ -396,10 +430,10 @@ shared blind spot doesn't survive review.
 - **Consumption**: `/verify-completion --second-opinion` attaches the capture
   as evidence input to the semantic judge; the gate logic itself is unchanged
   (a second opinion informs the verdict, it never replaces the judge).
-  `/council-review` consumes the review roles in parallel — codex
-  (`second-opinion-review`, implementation-correctness lens) + gemini
-  (`third-opinion-review`, architecture/consistency lens) beside the Claude
-  `code-reviewer` agent — and synthesizes with citation verification against
+  `/council-review` consumes the review roles in parallel — gemini
+  (`third-opinion-review`, architecture/consistency lens, the 2nd opinion) + codex
+  (`second-opinion-review`, implementation-correctness lens, the 3rd and final
+  opinion) beside the Claude `code-reviewer` agent — and synthesizes with citation verification against
   the actual files. Lens preambles (emphasis, not permission) live in
   `skills/council-review/SKILL.md` step 1.
 - **Conditional council auto-escalation (2026-08-20).** A council-scale diff
@@ -464,6 +498,17 @@ shared blind spot doesn't survive review.
 
 ## What this policy deliberately does not do
 
+**Allowed** (deterministic, logged, reversible): a periodic routing-table
+update — a rule-based refresh of the per-task model/effort table from public
+leaderboard data, written to a user-level file with an update log
+(`~/.agent/logs/model-radar.jsonl`) so any change can be read back and undone —
+and filling a `model` or `effort` slot the caller left empty from that table.
+The caller's own value is never touched. This repo only states the boundary; the
+table-refresh job and the slot-filling mechanism live in the user's personal
+harness layer, not in this source.
+
+**Still not allowed:**
+
 - **No runtime model-switching hooks.** A per-prompt classifier that picks a
   model was evaluated and rejected (config-coupled, opaque, and it moves a
   human-auditable decision into a hook). `/manager-audit` stays on the right
@@ -477,14 +522,44 @@ shared blind spot doesn't survive review.
   PostToolUse reminder keyed on a measured edit count, never a decision. The boundary is
   narrower than "no automated behavior at decision time"; it is "no automated
   *decision*" — a reminder is inside that line, a classifier or a switch is not.
+  The table fill above is the only exception: it applies a fixed, logged table to
+  slots the caller left empty, never reads the request, and never overwrites a
+  value the caller wrote.
+- **No overriding the caller, no automatic premium choice.** A value the caller
+  wrote is never overwritten, and options that use far more of the plan's limits
+  or are billed separately (Fable, Gemini Argon, Codex fast/priority speed) are
+  never picked automatically; the user chooses them explicitly every time.
 - **No automatic tier escalation.** Promotion is a caller decision, made
-  per-task, visible in the invocation.
+  per-task, visible in the invocation. Filling an empty slot from the table is
+  not promotion: the caller had not decided that slot.
 - **No dedicated low-tier agents.** The LOW rung is reached with a per-call
   override, not by shipping more agents; the agent roster stays curated.
 - **No price constants.** Tiers are relative; absolute prices live outside
   the repo.
 
+## Which model setting wins (observed, Claude Code 2.1.327)
+
+A subagent's model can come from three places: the `model` argument of the
+dispatch call, the agent definition's `model:` frontmatter, and the
+`CLAUDE_CODE_SUBAGENT_MODEL` environment variable. Measured from subagent
+transcripts, the order is **call argument > agent frontmatter > environment
+variable**: with the variable set to `sonnet`, an agent whose frontmatter pins
+`opus` (`security-reviewer`) ran as opus at `high` effort in both observed
+runs, and a dispatch that passed `model: haiku` ran as haiku.
+Evidence is the `model` field of each `assistant` line in the subagent
+transcript plus its `.meta.json` (`model` when requested, `effort`,
+`launchedWithDefaults`), recorded per run by `core/hooks/model-routing-observer.py`
+into `~/.agent/logs/subagent-runs.jsonl`. Whether an agent with neither a
+frontmatter model nor a call argument really runs on the variable's value is
+**not yet confirmed** by those records. This is observed behavior of one
+version, not a documented contract — re-check after Claude Code upgrades.
+
 ## Currency log
+
+Routing-table updates (the rule-based refresh described under *What this policy
+deliberately does not do*) are logged to `~/.agent/logs/model-radar.jsonl`; that
+file, not this section, is the record for them. Agent leaderboard data: LMArena,
+lmarena-ai/leaderboard-dataset (config agent), licensed CC BY 4.0.
 
 Dated re-verifications of this policy against the live model landscape (the
 tier table itself is generation-agnostic, so entries here record *that* the

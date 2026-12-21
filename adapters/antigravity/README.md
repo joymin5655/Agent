@@ -5,6 +5,10 @@ gemini CLI's individual OAuth was retired upstream (2026-06-18). Decided
 2026-08-19: migrate to Antigravity (`agy`), Google's official successor, instead
 of chasing an AI Studio API key.
 
+Roles served through the worker: `third-opinion-review`, `review-google` and
+`advisor-writing-google` (review mode: every tool denied) and `research-google` (`--web`: web
+search only, URL reads off, see "Worker threat model").
+
 Two independent pieces live here:
 
 - the **review worker lane** (`antigravity-worker.sh`, `antigravity-preflight.sh`) that
@@ -40,6 +44,15 @@ no paid worker dispatch). Sections labeled "1.1.14" keep the earlier 2026-08-19 
   #78) disagreed about it and the keyring already works; `setup.sh --antigravity` only prints
   this guidance and applies none of it. Security note: with the API-key path the key sits in
   the environment of agy and its sandbox (see "Worker threat model").
+
+## Worker arguments
+
+`antigravity-worker [--tier mid|top] [--web] < prompt.md` — flags in any order, each at most once
+(`--web` alone means mid). Anything else (unknown flag, positional word, repeated flag, a
+missing or invalid `--tier` value) prints a usage line and exits 2 before stdin is read or agy
+is invoked. `call-worker.sh` composes `cmd + tier_args[role.tier] + role.args_extra`, so the
+`research-google` role (tier MID, `args_extra: ["--web"]`) runs
+`antigravity-worker --tier mid --web`.
 
 ## argv contract (measured)
 
@@ -108,16 +121,115 @@ An empty `"denied_actions":[]` is not a soft-deny.
 
 Any agy nonzero exit code (including 3) passes through the worker unchanged, except a quota
 signal, which becomes 75; the preflight
-reports every such probe exit as 5 (state unknown). A hook-level deny
+reports every such probe exit as 5 (state unknown). The probe's own time limit is 120 s (`ANTIGRAVITY_PREFLIGHT_TIMEOUT_S`; call-worker's registry limit `preflight_timeout_s` is 150 s for this backend, kept above it so the probe's own time-out and clean exit win over call-worker's SIGKILL; one account's single-token
+replies took 35-101 s on 2026-11-07, which a 60 s limit reported as an unavailable lane). A hook-level deny
 is invisible to the caller: it is exit 0, status `SUCCESS`, no stderr, no `denied_actions` (a
 denied step just shows up in the transcript as `tool call denied by pre-tool hook`), so it
-does not trip exit 9. A worker dispatch is exactly that case: the workspace deny plugin (and,
+does not trip exit 9. A worker dispatch is exactly that case: the workspace hook (and,
 if the environment variable reaches the hook, the adapter's worker mode) denies every attempted
-`run_command` or write tool call, so it is silent. A worker exit 0 therefore does not prove the
-model made no tool calls, and exit 9 no longer fires for tool-use attempts (it still fires for
-permission soft-denies from tools outside the deny matcher).
+tool call in review mode (and every call outside the web allowlist with `--web`), so it is
+silent. A worker exit 0 therefore does not prove the model made no tool calls, and exit 9 no
+longer fires for tool-use attempts (it still fires for permission soft-denies that agy itself
+raises, for example an `ask` it cannot approve headless).
+
+## Accounts
+
+One host can hold several local agy accounts; the usage policy picks which one a run uses.
+Two kinds of account "slot" exist:
+
+- **Default slot** — agy as it runs today: its login lives in the OS keyring. At most one
+  account can use it.
+- **File slot** — agy runs with `HOME=~/.agy-<name>`. The sandbox forbids the keyring tool
+  (`/usr/bin/security`), so agy falls back to storing its login under that HOME (measured on
+  agy 1.5.2: it logs "falling back to file" and the keyring entry is unchanged).
+
+The owner writes the list, with no secrets in it, to `~/.agent/antigravity-accounts.json`:
+
+```json
+{"accounts": [{"name": "main"}, {"name": "second", "slot": "file"}]}
+```
+
+The file is valid only if all of these hold, otherwise the worker refuses (exit 2):
+
+- it is a regular file (not a symlink), owned by the current user, and not group- or
+  other-writable;
+- it is one JSON object whose `accounts` is an array of 1 to 4 objects;
+- every `name` matches `^[a-z][a-z0-9]{0,15}$` and is unique;
+- `slot` is absent (default slot) or exactly `"file"`;
+- at most one entry has no `slot`.
+
+**Who picks the account.** Neither a caller nor the worker's own flags do. The usage policy
+(`AGENT_WORKER_POLICY_CMD`) is asked `check --lane <vendor> --role <role> --hold <pid> --accounts`
+for a registry backend with `"account_slots": true` (the `gemini` lane) and may answer exit 0
+with `"account": "<name>"` in its JSON. `call-worker.sh` validates the name, then passes
+`AGENT_WORKER_ACCOUNT=<name>` to that candidate's preflight and worker only. An inherited
+`AGENT_WORKER_ACCOUNT` is removed at start, and a name never carries over from one candidate
+to the next. No `account` in the answer means the default slot, exactly as before. The
+preflight runs the worker with its inherited environment, so it probes the same account the
+dispatch will use.
+
+The policy's answer is read from its stdout only. Two or more JSON documents fail closed
+(exit 3). stdout that is not wholly JSON (trailing garbage, a NUL byte, a partial document)
+fails closed only when it mentions `"account"`; otherwise it names no account, like any
+plain-text answer. stderr is never parsed for an account.
+
+The choice is guaranteed only through `call-worker.sh`. A worker started directly trusts
+`AGENT_WORKER_ACCOUNT` (still limited to the accounts the owner listed).
+
+`python3` is required when an account is set (the accounts file is read with it) and, where
+`sandbox-exec` builds the profile, whenever any `~/.agy-*` exists (the read-deny rule below
+resolves real paths with it). Without it the worker exits 2 before agy starts.
+
+**What the worker checks** before agy starts (every failure exits 2, nothing is created):
+
+- the name has the shape above and is listed in a valid accounts file;
+- for a file slot, `~/.agy-<name>` is a real directory (not a symlink) owned by the current user,
+  and `.gemini` and `.antigravity` inside it, if present, are real directories;
+- `ANTIGRAVITY_AUTH=apikey` is not combined with a file slot (refused, exit 2).
+
+A file slot needs `sandbox-exec`: without it the worker exits 7, even with
+`ANTIGRAVITY_WORKER_ALLOW_UNSANDBOXED=1`. Only the agy child gets `HOME=~/.agy-<name>`; the
+tiers file, the work dir and the captures stay under the real `$HOME`.
+
+**What the sandbox adds.**
+
+- Every run, with or without an account: read access to every existing `~/.agy-*` directory
+  is denied, except the current file slot. A directory's real path is denied too, so a
+  symlinked directory cannot dodge the rule. A run never sees the login of another slot
+  directory that exists when the run starts; dangling links, non-directory entries and slots
+  created during a run are not covered.
+- A file slot additionally: writes are allowed only under the work dir, `~/.agy-<name>/.gemini`,
+  `~/.agy-<name>/.antigravity` and `/dev` (the real `~/.gemini` is not writable), with the usual
+  hook, plugin and settings carve-outs applied to the slot's paths; `process-exec` of
+  `/usr/bin/security` is denied; and reading the default slot's token file
+  (`~/.gemini/antigravity-cli/antigravity-oauth-token`, and its real path) is denied. The
+  credential-directory read denies stay based on the real `$HOME`.
+
+Limitation: denying `/usr/bin/security` redirects agy's own login storage into the slot. It
+does not stop a run that has already broken the tool block from copying a binary into a
+writable state dir and executing it. Exec cannot be denied there, because agy itself runs
+helpers from its state dir (for example `.gemini/antigravity-cli/bin/`).
+
+Every path interpolated into the sandbox profile is checked for scheme metacharacters (`"`,
+`(`, `)`, `\` and control characters); a path that fails exits 8.
+
+Exit codes for this feature: 2 = accounts file, name or slot directory unusable (or
+`apikey` with a file slot); 7 = a file slot without `sandbox-exec`; 8 = an unsafe path in the
+sandbox profile. `call-worker.sh` records the account the policy picked for a candidate as an
+`account:` line in the capture header, also on an unavailable capture (preflight failed), so it
+names the pick, not proof that agy ran on it.
 
 ## Tiers file
+
+Argon model ids are separately metered, so the worker refuses them: if any model id in the
+tiers file (`.model` or the value after any `--model` in any tier, compared case-insensitively)
+contains `argon`, it prints `Argon ids are not accepted` and exits 2 before resolving a model —
+even when the Argon id sits in a tier this call does not use. agy is never invoked and the
+preflight reports it as `probe exited 2` (exit 5). Pin a flash id instead.
+
+The tiers file must be exactly one JSON object of the expected shape; extra JSON documents, a wrong
+shape, or a raw NUL byte anywhere in the file (jq would silently stop reading there) make the
+worker refuse as malformed (exit 2) before any Argon scan.
 
 The model pin lives in `~/.agent/antigravity-tiers.json` (canonical; override with
 `ANTIGRAVITY_TIERS_FILE`). The pre-2026-09 path `~/.gemini/antigravity-cli/agent-tiers.json` is a
@@ -198,9 +310,10 @@ write), PostToolUse prints `{}`, and Stop stops. Whether an arbitrary parent env
 variable reaches the hook process is not measured; if it does not, the core hooks run under
 the worker's sandbox and any failure is a deny. Independently of that, the worker writes a
 workspace plugin into its own scratch directory (`.agents/plugins/agent-worker-deny/`, the
-layout measured in M1) whose static hook denies `run_command`, `send_command_input` and the
-three write tools and stops the run. It needs neither the variable nor the global plugin, and
-a worker that cannot write it exits 2 before agy starts (and before any API key is exported).
+layout measured in M1) whose static hook is described under "Worker threat model" (matcher
+`".*"`: every tool denied in review mode, a web allowlist with `--web`). It needs neither the
+variable nor the global plugin, and a worker that cannot write it exits 2 before agy starts
+(and before any API key is exported).
 
 **Stop loop guard.** A core Stop hook that returns `block` becomes
 `{"decision":"continue","reason":...}` once. The adapter keeps a marker under
@@ -250,10 +363,71 @@ for other commands. So "fail-closed by default" is not assumed. The controls tha
    cannot plant or replace a hook that would later run unsandboxed in your interactive agy
    (`antigravity-cli/settings.json` stays writable because agy rewrites it itself). It does **not**
    stop reads of environment variables or network egress;
-2. a workspace deny plugin written into the scratch directory before agy starts (static hook,
-   no environment or adapter dependence), plus the adapter's worker-mode deny
+2. a workspace tool-allowlist plugin written into the scratch directory before agy starts
+   (static hook, no environment or adapter dependence; the hook decides only from what was
+   baked into it when the file was written), plus the adapter's worker-mode deny
    (`AGENT_ANTIGRAVITY_WORKER=1`), which depends on the variable reaching the hook (unmeasured);
 3. `--dangerously-skip-permissions` stays forbidden.
+
+### Tool allowlist hook (review vs `--web`)
+
+The plugin's `PreToolUse` matcher is `".*"` in both modes, so every tool call reaches the hook;
+the `Stop` hook always answers `{"decision":"stop"}`.
+
+| mode | tool call | hook answer |
+|---|---|---|
+| review (default) | any | `{"decision":"deny","reason":"review worker: tools are disabled"}` |
+| `--web` | `.toolCall.name` is exactly `search_web` | `{}` (no decision) — agy's own permission rules decide; the worker never answers `allow` |
+| `--web` | any other name (including `read_url_content` and `read_url`), empty or missing name, missing `toolCall`, unparseable input, more than one JSON document, a NUL byte, jq failure | `{"decision":"deny","reason":"web worker: only web search is allowed"}` |
+
+Only `.toolCall.name` counts: an args payload containing `"name":"search_web"` does not turn a
+`run_command` into a pass. The web hook reads the name with `jq` called by the absolute path
+resolved when the file is written; a path that fails the same character allowlist as the scratch
+directory refuses `--web` (exit 2). The plugin is still fail-closed: not written means no start
+and no API key. In `--web` mode the worker also runs the generated hook once with a `search_web`
+call (must print exactly `{}`) and once with `run_command` (must print a deny line)
+before agy starts; any other result (a jq too old for the expression, say) exits 2 with "web hook
+self-test failed".
+
+Measured on agy 1.5.2, 2026-11-07 (5 headless runs under this worker's sandbox profile, workspace
+plugin hook):
+
+- the workspace plugin at `<cwd>/.agents/plugins/<name>/` still loads on 1.5.2;
+- the `PreToolUse` hook's stdin is one JSON object with the keys `artifactDirectoryPath`,
+  `conversationId`, `lastUserInput`, `modelName`, `stepIdx`, `toolCall`, `transcriptPath`,
+  `workspacePaths`; the tool name is `.toolCall.name`, its arguments `.toolCall.args`;
+- the matcher `".*"` catches every tool call;
+- tool names seen: `search_web` (args `query`, optional `domain`), `read_file` (arg `Path`, local
+  paths only — a URL fails inside agy) and `run_command`;
+- a hook `{"decision":"deny"}` does not end the run and leaves no trace in the envelope's
+  `denied_actions` or in the soft-deny notice: with every tool denied, a review prompt finished
+  with status SUCCESS and a normal answer (the model tried `run_command` once), so denying every
+  tool is safe for the worker's success checks;
+- `{"decision":"ask"}` hands the call to agy's own permission rules, and `search_web` then ran
+  headless with no approval on two different accounts.
+
+Re-measured on agy 1.5.30, 2026-12-13: a hook `{"decision":"ask"}` now raises a tool confirmation
+that headless mode soft-denies — the envelope ends SUCCESS with an empty response and
+`denied_actions: [{"action":"custom","display_name":"WebSearch"}]` — on both accounts, and neither
+`--settings` allow rule `custom(WebSearch)` nor `custom({"pluginID":"agent-worker-deny"})(WebSearch)`
+cleared it. A hook answering `{}` (no decision) leaves `search_web` to agy's own rules, and the
+same web prompt then ran headless with no approval and a normal answer, so the web hook answers
+`{}`. Every other tool call is still denied.
+
+Unmeasured: `read_url_content` was never called by the model, so **URL reading is off** in `--web`
+(both `read_url_content` and `read_url` are denied). The hook cannot restrict a URL tool's argument,
+and a prompt-injected page could point it at `localhost` or a private-network address while the
+sandbox keeps the network open. Before turning it on, measure: where the fetch runs (in agy's
+process, under this sandbox profile, or on the vendor side), whether agy approves it headless, what
+a redirect to a loopback address does, whether `file://` works, and the argument key. The hook would
+then also need an argument check: `https` only, DNS names only — no IP literals, `localhost`,
+`*.local`, `*.internal` or single-label names.
+Also unmeasured: whether MCP tools, subagents or internal control tools pass through `PreToolUse`
+at all; whether agy expands `@<path>` inside a `-p` prompt.
+Before this hook the deny matcher listed only the exec and write tools, so `read_file`
+and `search_web` went through; review mode now denies them, and `--web` is the only way to a
+search. A `--web` prompt and every search it triggers leave the machine: keep credentials,
+customer data and private code out of it.
 
 With `ANTIGRAVITY_AUTH=apikey` the key is in the environment of agy and its sandbox, so a
 prompt-injected `env` call could read it if the deny plugin does not stop that call: the worker

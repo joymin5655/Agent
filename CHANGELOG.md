@@ -7,6 +7,303 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.3] - 2026-12-16
+
+### Added
+- `review-google` role (gemini, MID, read-only, no fallback): the routine Google external review
+  outside the council. Being MID, the usage policy's MID account order applies to it, so a
+  dispatcher's ordinary review requests no longer spend the TOP model's weekly share.
+  `third-opinion-review` stays TOP as the council's Google voting lane.
+
+## [0.16.2] - 2026-12-13
+
+### Fixed
+- `antigravity-worker.sh --web`: the web hook answers `{}` (no decision) for `search_web` instead of
+  `{"decision":"ask"}`. On agy 1.5.30 a hook "ask" became a confirmation that headless mode
+  soft-denies (`denied_actions` custom/WebSearch), so every Gemini web research run
+  (`research-google`) ended empty and fell back; `{}` leaves `search_web` to agy's own rules, where
+  it runs with no prompt. Every other tool call is still denied, and the hook still never answers
+  `allow`.
+
+## [0.16.1] - 2026-12-13
+
+### Changed
+- Gemini first, Codex last (2026-12-13): `call-worker.sh` passes `--tier <ROLE_TIER>` to the usage
+  policy together with `--accounts` (never alone); `advisor-writing-google` moves to TOP;
+  `second-opinion-verify` moves from codex to gemini TOP (its evidence is piped on stdin) with a codex fallback;
+  `/council-review` presents the Gemini lane as the 2nd opinion and Codex as the 3rd and final one.
+  A usage policy that does not accept `--tier` answers bad_args and the lane fails closed.
+
+### Fixed
+- `pre-tool-guard.sh` rule 1 checks every `rm -rf` target and allows only a lone literal path
+  below a temp root (#264).
+
+### Docs
+- `REVIEW.md` team review rules (#261).
+
+## [0.16.0] - 2026-12-05
+
+### Added
+- `REVIEW.md` review-knowledge system: `core/infra/review-md.py` (`build` regenerates a deterministic
+  `review-history.md` from first-parent history and, privately, review records; `rules` prints the
+  base-branch `TEAM RULES` block with reviewer-injection lines dropped; `lint` checks a REVIEW.md;
+  `stale` prints one freshness line for a periodic job), the `/review-md` skill,
+  `templates/REVIEW.md.template` and `core/tests/review-md-test.sh`.
+
+### Changed
+- `code-reviewer` applies `TEAM RULES` / root `REVIEW.md`, tags findings `[R-xx]`, and opens its output
+  with a 4-row signal table; `security-reviewer` applies the same rules; `/council-review` passes the
+  block to every lane and adds the table to the report; `/wrap` passes it to the reviewer and uses an
+  Intent / Summary / Test plan / Screenshots / Risk PR body.
+
+## [0.15.6] - 2026-11-19
+
+### Added
+- `model-routing-observer.py` measured runs: on SubagentStop it reads the subagent's own transcript
+  (`agent_transcript_path`, else `<transcript_path without .jsonl>/subagents/agent-<id>.jsonl`) and
+  `.meta.json` and appends one row to the user-level `~/.agent/logs/subagent-runs.jsonl` (override:
+  env `AGENT_SUBAGENT_RUNS_SINK`) with `agent_type`, `agent_id`, `model` (most frequent distinct-message
+  `message.model`, `<synthetic>` ignored), `effort`, `requested_model`, `launched_with_defaults`,
+  `started`, `ended`, `duration_s`, `turns` (distinct `message.id` count), `outcome`, `origin`.
+  No prompt or answer text is copied; transcripts over 64MB are skipped (`outcome: "unknown"`);
+  failures are swallowed. PostToolUse rows also gain `resolved_model` and `env_subagent_model`.
+  Hardened against forged input: transcript and `.meta.json` are opened only as regular files
+  (`O_NONBLOCK` + `fstat`, so a FIFO or `/dev/zero` is skipped without hanging; size caps use the same
+  descriptor, 1MB for meta), `started`/`ended` are re-serialized parsed timestamps and models must look
+  like a model id (else `null`) so free-form text can never be copied, and a newly created user-level
+  record file is mode 0600 in a 0700 directory.
+- Codex MID tier profile: `adapters/codex/mid.config.toml.template` (sol family, medium effort),
+  installed as `~/.codex/mid.config.toml` by `setup.sh --codex`, checked by `setup.sh --doctor`,
+  and managed by `core/infra/codex-models.py` (`mid` joins `top`/`low`; `codex-tiers.json.template`
+  gains `"mid": "sol"`). `core/infra/backends.json` MID is now `--profile mid` instead of no profile,
+  so MID workers no longer inherit the interactive config's model and effort.
+- Codex worker profiles (`quick`/`mid`/`deep`) set `[features] fast_mode = false` and
+  `ultrafast_mode = false`: a base `config.toml` that enables Fast mode (`service_tier`) is inherited
+  by every profile and spends more plan usage per task. Measured on codex-cli 0.170.0: exec sessions
+  recorded `thread_settings.service_tier = "priority"` without the table and no tier with it.
+  `codex-template-currency-test.sh` checks all three templates.
+
+### Fixed
+- `inherit_top` inflation (~83% of 24k rows across local logs): SubagentStart/SubagentStop lifecycle
+  rows (2 per subagent, mostly empty `agent_type` from Claude Code's internal agents) were counted as
+  dispatches. They now carry verdict `unclassified` unless the agent is a registry id, and
+  `telemetry-digest.sh --model` skips `source: "subagent_event"` rows like `manager-audit.sh` already
+  did. Dispatch rows alone: 52 of 1685 (3.1%) `inherit_top`.
+
+### Changed
+- `docs/model-routing.md`: § What this policy deliberately does not do now separates the allowed
+  (periodic, deterministic, logged, reversible routing-table refresh; filling a caller-empty
+  `model`/`effort`) from the still-forbidden (request classifier, overwriting caller values, automatic
+  choice of models billed outside the subscription); adds the Fable policy, the observed model
+  precedence (call argument > agent frontmatter > `CLAUDE_CODE_SUBAGENT_MODEL`, Claude Code 2.1.327),
+  the routing-table update log pointer and the LMArena CC BY 4.0 attribution.
+
+## [0.15.5] - 2026-11-15
+
+### Added
+- `evals/plugin/regress.py` + `compare.py`: local, advisory before/after skill-routing check for
+  PRs that change skills (exports the merge-base with the base revision and head with
+  `git archive`, runs `claude plugin eval` on each for changed skills that have cases, labels
+  REGRESSION / NOISE / IMPROVED / UNDETERMINED). Model-free logic tested by
+  `core/tests/plugin-eval-compare-test.sh`; the plugin eval baseline is refreshed to v2.1.322.
+
+### Changed
+- `pre-tool-guard.sh`: the two large inline Python programs (guard 5's Lexer `_S5_PY` and the
+  guard 3a scan `_G3_PY`) are read into their variables only on the branches that run them
+  (`_load_s5_py` / `_load_g3_py`, at most once per run) instead of on every Bash call. Decisions are
+  unchanged (`pre-tool-guard-test.sh` 3329 passed / 0 failed before and after); an ordinary command
+  takes about 30 ms less (median of 12 runs), and a command that reaches both scans takes the same
+  time as before. Both variables are cleared where their loaders are defined, so a value inherited
+  from the environment is never run (the eager reads used to overwrite it).
+
+### Tests
+- `core/tests/pre-tool-guard-test.sh`: `inherited-py-env-3a-deny` and
+  `inherited-py-env-secrets-deny` run the hook with hostile `_S5_PY` / `_G3_PY` values in its
+  environment and expect a deny.
+
+## [0.15.4] - 2026-11-10
+
+### Fixed
+- `writing-critique`: `parse_findings.py` now reads the critique inside a Gemini (agy) reply envelope.
+  The antigravity worker forwards `--output-format json` unchanged, so the capture body is
+  `{"status": ..., "response": "<critique JSON as a string>", ...}`; the escaped inner JSON never
+  decoded and a successful Gemini critic was recorded as failed. When a decoded object is not a
+  critique but has a non-empty `response` string, the critique is searched for inside it (one level
+  only, its own `MAX_TRIES` budget). Codex captures are unchanged.
+
+### Tests
+- `core/tests/writing-critique-test.sh` section 3: envelope with a bare critique, with a fenced
+  critique, with a non-critique response (exit 1), and an envelope inside an envelope (exit 1).
+
+## [0.15.3] - 2026-11-09
+
+### Added
+- `call-worker`: the codex lane can run on a policy-picked account home. A backend with
+  `"account_home": {"env": "CODEX_HOME", "prefix": ".codex-"}` (requires `account_slots: true`;
+  `env` must be `CODEX_HOME`; `prefix` must match `^\.[a-z][a-z0-9]*-$`) runs that candidate's
+  preflight and worker with `CODEX_HOME=$HOME/.codex-<account>` when the usage policy names an
+  account. The directory must exist, be a real directory, be owned by the caller and not be
+  group- or world-writable, otherwise the candidate is unavailable (fallback / exit 127 as for
+  any unavailable primary). With no account nothing changes. The codex backend now declares both.
+- `adapters/codex/README.md` "Accounts"; `docs/model-routing.md` mentions it.
+
+### Compatibility
+- The codex lane now asks the usage policy with `--accounts`. Under the existing contract a
+  policy that rejects the flag fails closed (exit 3) on the codex lane, so policies must accept
+  `--accounts` on the `openai` lane (they may ignore it).
+
+### Tests
+- `core/tests/call-worker-test.sh` section 14i (valid home, missing / symlink / group- or
+  world-writable / not-a-directory home, fallback, no-account env passthrough, registry errors);
+  `core/tests/backends-schema-test.sh` validates `account_home`.
+
+## [0.15.2] - 2026-11-09
+
+### Fixed
+- `context-mode-guard`: the block message no longer fails on non-ASCII command text, and the
+  guard still prints its deny/ask decision (usual format, naming the matched rule) if rendering
+  the message fails.
+
+### Docs
+- Corrected the A/B rule wording in the 0.15.1 entry and in the
+  `inline-python-safepath-test.sh` header.
+
+### Tests
+- `core/tests/context-mode-guard-test.sh`: the block message is printed for non-ASCII command
+  text, and a render failure still yields one deny decision in the usual format that names the
+  matched rule.
+
+## [0.15.1] - 2026-11-09
+
+### Fixed
+- Inline Python in hooks and scripts no longer imports from the working folder: snippets that need
+  nothing from the user site (standard library only, or harness modules that import only the
+  standard library) run with `-I`; snippets that need a user-site package (PyYAML) drop the
+  working folder from `sys.path` first, so PyYAML stays importable. The Codex fallback wrapper
+  (`legacy/codex-shell-wrap/`) and the commands in the `brain-ingest` skill get the same `-I`,
+  and `setup.sh` runs its PyYAML install from the harness root.
+
+### Tests
+- `core/tests/inline-python-safepath-test.sh`: a static scan of every shipped inline Python start
+  (shell files and the shell blocks of skill, agent, command, rule and template Markdown), and
+  planted-module checks for `council-threshold.sh`, `pre-tool-guard.sh` and
+  `context-mode-guard.sh`.
+
+## [0.15.0] - 2026-11-09
+
+### Added
+- **Design mode for writing-critique (#243).** `/writing-critique --design` reviews a plan or
+  design document with the two other-vendor critics: a design rubric (terms, overdesign,
+  contradiction, claims, readiness), a `paraphrase` each critic writes first, and the files the
+  document cites inlined as sources by `gather_sources.py` (the staged version of tracked,
+  in-repository text only, never the working-tree copy; 40 KB each and 120 KB in total; the
+  rest is listed by name with the reason). A file stays out when its cited or resolved path
+  has a secret-like name or folder, matches the project's
+  `risk_areas.secrets.paths` (read through the harness's `hook_config`; when they cannot be
+  read the run stops), or its text holds a private key, a cloud or chat token or a JWT. The
+  critics run with the repository as their working directory and get 900 s; the codex critic
+  can open any file there under its read-only sandbox, so the filter covers only what is
+  inlined. `--if-risky` runs `plan_risk.sh` on every given document first — backticked, linked
+  and bare paths, fenced blocks included, with `(group)` and `[slug]` segments — passes the
+  paths to `council-threshold.sh --classify` with that repository's own secret list, and skips
+  the critique when the plan cites no risk-area path (exit 2, not "no risk", when that secret
+  list cannot be read). Their own Python never imports from the reviewed repository's folder,
+  so a module planted there does not run. Rejection code `E1` marks a finding that is wrong
+  only by evidence outside the critic's input; runs are logged as `kind: design` and
+  `report.py` lists them apart. The `advisor-*` roles stay out of code-review gate evidence.
+- **`/spec` step 3.5** runs `/writing-critique --design --if-risky spec.md plan.md` once when
+  the extras plugin is installed.
+- **Function context for the gemini lane (#243).** council-review builds the gemini lane's
+  diff with `core/infra/lane-diff.py`: `git diff -W` for code files while it stays within twice
+  the plain diff plus 8 KB, the default diff for data, lock, generated and doc files, and the
+  plain diff of every file past 120 KB; code files are shown as text even when an
+  in-tree `.gitattributes` marks them binary (also past the byte cap). Its `context_mode`
+  (`w|mixed|default|over_cap`) is logged per lane. Git runs from the top level with literal
+  pathspecs and with no repository-configured command (fsmonitor, external diff, textconv); a
+  target that starts with `-` is refused.
+- **Dispositions and a round ledger in council-review (#243).** Every surviving finding gets
+  fix, contest (evidence the lane could read), escalate (a Dismissed finding whose evidence lies
+  outside the lane's input, shown to the user) or decline. A per-branch ledger in the workers
+  folder records each finding as fixed, settled, deferred or open, so settled and deferred
+  findings are not argued again in later rounds and a fix that did not hold reopens. Lane
+  telemetry adds `escalated`, `acted` and `context_mode`; `rejected` keeps its definition.
+- Lane answers start with `PARAPHRASE:`; a `NO-FINDINGS` without it counts as unread.
+
+### Changed
+- **Read-only codex lanes skip codex's git-repo check and get an isolation preamble (#243).**
+  call-worker adds `--skip-git-repo-check` (unless the backend command, its tier args or the
+  role's `args_extra` already carry it), so a lane dispatched from an empty temporary folder no
+  longer fails with "Not inside a trusted directory". One fixed preamble leads the lane's stdin
+  (a per-call copy of the prompt) and codex gets no positional prompt, so it reads the whole
+  task from stdin whatever its version: instruction files are conventions to check the work
+  against, not session steps to run. The prompt file and its size metric, the self-heal retry
+  (preamble once), the implementer role and the gemini lane are unchanged.
+- council-review's approval, dispatch and degradation prose moved to its `reference.md`.
+
+## [0.14.0] - 2026-11-08
+
+### Added
+- **Account slots for the antigravity lane (#241).** The usage policy can pick which local agy
+  account a gemini candidate runs on. call-worker asks a backend with `"account_slots": true`
+  with `--accounts`, reads `"account"` from the policy's stdout only (one whole JSON stream;
+  anything else that mentions `"account"` fails closed, exit 3) and passes it only into that
+  candidate's preflight and worker as `AGENT_WORKER_ACCOUNT`. The worker validates the
+  owner-written `~/.agent/antigravity-accounts.json` and the slot directory before agy starts.
+  A file slot runs agy with `HOME=~/.agy-<name>` inside a sandbox that denies the keyring tool
+  and the default token file, so that account's login stays in the slot; every sandboxed run
+  also denies reading the other existing `~/.agy-*` directories. Without an accounts file the
+  lane runs the default slot, as before.
+- **Tool allowlist hook in the antigravity worker (#240).** The worker writes a workspace plugin
+  whose PreToolUse hook denies every tool in review mode; `--web` asks only for web search (URL
+  reads stay denied until measured). The generated hook is self-tested before agy starts, and
+  the worker accepts only `--tier` and `--web`.
+- **`research-google` role (#240):** gemini MID tier, read-only, run with `--web`.
+
+### Changed
+- **The antigravity worker refuses Argon model ids (#240)** in every slot of the tiers file, and
+  a malformed tiers file (including one holding a NUL byte) fails closed (exit 2).
+- **Policy handshake (#241):** a policy command that does not understand `--accounts` makes the
+  gemini lane fail closed (exit 3). Update the policy command before upgrading.
+- **antigravity preflight probe limit 60 s → 120 s (#240).** Single-token replies took 35-101 s
+  on one account, so the 60 s probe marked a working lane unavailable.
+- **Merge rule in `AGENTS.md` (#240).** A supervisor squash-merge needs an independent reviewer
+  and a second reviewer from a different AI vendor than the author, both approving the same head
+  commit. Hook, guard and permission-policy changes also need the strongest available model as
+  the independent reviewer; release/deploy configuration still waits for a human.
+- **`/spec` (#240):** a user-visible change needs a success criterion that performs the user's
+  action, and that command goes into the completion claim's tests.
+- **`/supervise` (#238, #239):** every skill a delegation contract names carries a one-line
+  reason and its evidence; the intake restatement gains a skill check with vetted external
+  discovery; a host skill-adoption policy decides installs, counted only from the user's own
+  instructions.
+
+## [0.13.8] - 2026-10-31
+
+### Fixed
+- **G3 no longer asks on ssh remote scripts or on `git` discard after a literal `cd` (#236).**
+  The text of an ssh remote command is not read as a local command, and a discard that follows
+  a literal-path `cd` resolves against that directory. This release publishes it: #236 merged
+  without a version bump, so installs kept the 0.13.7 cache (`known_cwd` absent from the
+  installed `pre-tool-guard.sh`).
+- **council-escalation reason pass hardened after review.** The one-pass ledger is now checked
+  and spent under a file lock (two simultaneous dispatches for one diff: exactly one passes),
+  and a missing diff fingerprint, an unreadable/unwritable ledger (a corrupt ledger is refused
+  and left untouched), or a full ledger refuse the pass instead of opening it. Valid entries
+  are no longer evicted at 50 (TTL only, cap 1000). Non-finite or malformed test env values
+  fall back to safe defaults instead of hanging or crashing the hook.
+  A refused decision-id reason on the first dispatch now counts as that diff's first deny.
+
+### Changed
+- **`council-escalation-gate` tightens the `council-unavailable:` reason escape.** A reason that
+  cites a delegation decision id (`D-YYYYMMDD-xxxx`) is refused: the id records a decision the AI
+  made for itself, not the user's answer (on 2026-10-25 a session passed the gate 12 times in an
+  hour quoting one as "the user's standing decision"). The pass is now single-use per diff hash,
+  tracked in a spent-escape ledger (`escaped.json`, 24h, `AGENT_COUNCIL_SPENT_TTL_S`) that
+  outlives the deny entry; a second reason on the same diff is denied with a pointer to
+  `/council-review --staged`. Risk-area diffs are unchanged (reason refused, only the user's
+  `AGENT_REVIEW_OVERRIDE`). Neither refusal text offers a retry form, so it cannot be read as
+  "send it again".
+
 ## [0.13.7] - 2026-10-30
 
 ### Added

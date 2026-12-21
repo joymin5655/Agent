@@ -93,8 +93,10 @@
 # shellcheck disable=SC2016  # fixtures are literal command lines; their $ must not expand here
 set -u
 # X-5: keep this battery's gate records out of the live .agent/logs sink (caller-set seam wins)
+_PTG_OWN_SINK=""
 if [[ -z "${AGENT_GATE_SINK_DIR:-}" ]]; then
   AGENT_GATE_SINK_DIR="$(mktemp -d)" || exit 1   # an empty override would fall back to the live sink
+  _PTG_OWN_SINK="$AGENT_GATE_SINK_DIR"
   trap 'rm -rf "$AGENT_GATE_SINK_DIR"' EXIT
 fi
 export AGENT_GATE_SINK_DIR
@@ -1298,6 +1300,14 @@ run_case_timed "kind2-benign-scan-alarm-expires-deny" \
 # lookalike that must stay allowed: the same scan, given its full budget, finishes and finds nothing
 run_case_timed "kind2-benign-large-allow" \
   "git log --oneline --grep='secrets/'; ${K2FLAT}true"           allow
+# the lazily loaded scan programs must never come from the inherited environment: a hostile
+# _S5_PY / _G3_PY that prints "allow" or nothing must not switch the 3a / 5 / secrets checks off
+run_case_timed "inherited-py-env-3a-deny" \
+  "printenv"                                                     deny \
+  '_S5_PY=print("allow"); raise SystemExit(0)' '_G3_PY=print("allow"); raise SystemExit(0)'
+run_case_timed "inherited-py-env-secrets-deny" \
+  "cat secrets/prod.env"                                         deny \
+  '_S5_PY=print("inert")'
 
 echo
 echo "=== guard 5: git log/show whose options print no file content may name the path -> allow ==="
@@ -2459,6 +2469,76 @@ run_case_in "push-force-abbrev-main-deny"      "$GBF" 'git push --force-with ori
 run_case_in "push-force-abbrev2-main-deny"     "$GBF" 'git push --forc origin master'  deny
 run_case_in "push-plain-no-ref-on-main-allow"  "$GBM" 'git push origin'                allow
 
+echo "--- literal cd then git probe, ssh remote string is code not a command name"
+# verdicts for the ssh cases below were measured by running the origin/main copy of this hook on the same input
+G3A_CD="$G3A_ROOT/cdclean"; G3A_CDD="$G3A_ROOT/cddirty"
+for _r in cdclean cddirty; do
+  git init -q "$G3A_ROOT/$_r" >/dev/null 2>&1
+  mkdir "$G3A_ROOT/$_r/sub"; printf 'one\n' > "$G3A_ROOT/$_r/f"; printf 'one\n' > "$G3A_ROOT/$_r/sub/g"
+  git -C "$G3A_ROOT/$_r" add f sub/g
+  git -C "$G3A_ROOT/$_r" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null commit -q -m init
+done
+printf 'two\n' >> "$G3A_CDD/f"
+run_case "ssh-quoted-remote-pipeline-no-ask" \
+  "SSH_AUTH_SOCK= ssh -o ConnectTimeout=10 example-host 'export PATH=\"\$HOME/.local/bin:\$PATH\"; agy --help 2>&1 | head -n 60'" allow
+run_case "ssh-quoted-remote-rm-root-deny"    "ssh host 'rm -rf /'"                    deny
+run_case "ssh-bare-rm-root-main-parity"      'ssh host rm -rf /'                      deny
+run_case "ssh-quoted-then-args-reset-main-parity" "ssh host 'cd /repo &&' git reset --hard" deny
+run_case "ssh-quoted-then-args-rm-main-parity"    "ssh host 'x y' rm -rf /z"           deny
+run_case_in "cd-abs-clean-checkout-allow"   "$G3A_NOREPO" "cd $G3A_CD && git checkout HEAD -- f" allow
+run_case_in "cd-abs-dirty-checkout-deny"    "$G3A_NOREPO" "cd $G3A_CDD && git checkout HEAD -- f" deny
+run_case_in "C-abs-dirty-checkout-deny"     "$G3A_NOREPO" "git -C $G3A_CDD checkout HEAD -- f"    deny
+run_case_in "cd-var-checkout-ask"           "$GC" 'cd $W && git checkout HEAD -- f'               ask
+run_case_in "cd-nonexistent-restore-ask"    "$GC" 'cd /nonexistent/x && git restore f'            ask
+run_case_in "cd-then-write-restore-ask"     "$G3A_NOREPO" "cd $G3A_CD && echo x > f && git restore f" ask
+run_case_in "cd-subshell-then-checkout-ask" "$G3A_NOREPO" "(cd $G3A_CD && true); git checkout HEAD -- f" ask
+run_case_in "cd-piped-then-checkout-ask"    "$G3A_NOREPO" "cd $G3A_CD | cat; git checkout HEAD -- f"    ask
+run_case_in "cd-relative-second-cd-ask"     "$G3A_NOREPO" "cd $G3A_CD && cd sub && git checkout HEAD -- f" ask
+run_case_in "cd-then-status-checkout-allow" "$G3A_NOREPO" "cd $G3A_CD && git status --short && git checkout HEAD -- f" allow
+run_case_in "cd-then-source-checkout-ask"   "$G3A_NOREPO" "cd $G3A_CD && . ./x.sh && git checkout HEAD -- f" ask
+run_case_in "cd-then-function-restore-ask"  "$G3A_NOREPO" "cd $G3A_CD && z proj && git restore f"         ask
+run_case_in "cd-tilde-nonexistent-ask"      "$G3A_NOREPO" 'cd ~/g3-no-such-dir-xyz && git restore f' ask
+# the cd is trusted only on a pure && chain: after ; or || the restore runs even when the cd was skipped
+run_case_in "cd-conditional-semicolon-ask"  "$G3A_NOREPO" "test -d /nonexistent && cd $G3A_CD; git restore -- f" ask
+run_case_in "cd-semicolon-checkout-ask"     "$G3A_NOREPO" "cd $G3A_CD; git checkout HEAD -- f"              ask
+run_case_in "cd-newline-checkout-ask"       "$G3A_NOREPO" "cd $G3A_CD"$'\n'"git checkout HEAD -- f"         ask
+run_case_in "cd-or-then-restore-ask"        "$G3A_NOREPO" "false || cd $G3A_CD && git restore f"            ask
+run_case_in "cd-coproc-restore-ask"         "$G3A_NOREPO" "coproc cd $G3A_CD && git restore f"              ask
+run_case_in "cd-negated-restore-ask"        "$G3A_NOREPO" "! cd $G3A_CD && git restore f"                   ask
+run_case_in "cd-assign-prefix-restore-ask"  "$G3A_NOREPO" "X=1 cd $G3A_CD && git restore f"                 ask
+run_case_in "cd-home-tilde-restore-ask"     "$G3A_NOREPO" "export HOME=$G3A_CD && cd ~ && git restore f"    ask
+run_case_in "cd-and-chain-after-test-allow" "$G3A_NOREPO" "true && cd $G3A_CD && git checkout HEAD -- f"    allow
+run_case_in "cd-dirty-restore-deny"         "$G3A_NOREPO" "cd $G3A_CDD && git restore f"                    deny
+run_case_in "cd-then-C-sub-checkout-allow"  "$G3A_NOREPO" "cd $G3A_CD && git -C sub checkout HEAD -- g"     allow
+run_case_in "cd-main-push-force-deny"       "$G3A_NOREPO" "cd $GBM && git push -f origin"                   deny
+run_case_in "cd-feature-push-force-allow"   "$G3A_NOREPO" "cd $GBF && git push -f origin"                   allow
+# the shell's cd is logical: lnk/.. is the dirty repo while the physical parent of the link target is the clean one
+ln -s "$G3A_CD/sub" "$G3A_CDD/lnk"
+run_case_in "cd-symlink-dotdot-restore-ask" "$G3A_NOREPO" "cd $G3A_CDD/lnk/.. && git restore f"             ask
+run_case_in "cd-dot-segment-restore-ask"    "$G3A_NOREPO" "cd $G3A_CD/. && git restore f"                   ask
+run_case_in "cd-trailing-slash-clean-allow" "$G3A_NOREPO" "cd $G3A_CD/ && git checkout HEAD -- f"           allow
+run_case_in "cd-trailing-slash-dirty-deny"  "$G3A_NOREPO" "cd $G3A_CDD/ && git checkout HEAD -- f"          deny
+run_case_in "cd-git-config-env-ask"         "$G3A_NOREPO" "cd $G3A_CD && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree GIT_CONFIG_VALUE_0=$G3A_CDD git restore f" ask
+run_case_in "C-git-config-env-ask"          "$G3A_NOREPO" "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree GIT_CONFIG_VALUE_0=$G3A_CDD git -C $G3A_CD restore f" ask
+# NAME+=value on an unset name sets it like NAME=value
+run_case_in "cd-git-dir-append-ask"         "$G3A_NOREPO" "cd $G3A_CD && GIT_DIR+=$G3A_CDD/.git GIT_WORK_TREE+=$G3A_CDD git restore f" ask
+run_case_in "C-git-config-append-ask"       "$G3A_NOREPO" "GIT_CONFIG_COUNT+=1 GIT_CONFIG_KEY_0+=core.worktree GIT_CONFIG_VALUE_0+=$G3A_CDD git -C $G3A_CD restore f" ask
+run_case_in "export-work-tree-append-ask"   "$G3A_NOREPO" "export GIT_WORK_TREE+=$G3A_CDD && git -C $G3A_CD restore f" ask
+# already asked before the cd change (an earlier command that may change state); kept as regressions
+run_case_in "cd-expanded-name-restore-ask"  "$G3A_NOREPO" "X=true && cd $G3A_CD && \$X && git restore f"    ask
+run_case_in "cd-trap-before-restore-ask"    "$G3A_NOREPO" "trap f DEBUG && cd $G3A_CD && git restore f"     ask
+# only a plain `cd <path>` on a line with no coproc is trusted
+run_case_in "cd-coproc-before-restore-ask"  "$G3A_NOREPO" "coproc true && cd $G3A_CD && git restore f"      ask
+run_case_in "cd-command-prefix-restore-ask" "$G3A_NOREPO" "command cd $G3A_CD && git restore f"             ask
+run_case_in "cd-builtin-prefix-restore-ask" "$G3A_NOREPO" "builtin cd $G3A_CD && git restore f"             ask
+run_case_in "cd-time-prefix-restore-ask"    "$G3A_NOREPO" "time cd $G3A_CD && git restore f"                ask
+run_case_in "cd-physical-flag-restore-ask"  "$G3A_NOREPO" "cd -P $G3A_CD && git restore f"                  ask
+run_case_in "cd-dashdash-restore-ask"       "$G3A_NOREPO" "cd -- $G3A_CD && git restore f"                  ask
+run_case_in "cd-two-args-restore-ask"       "$G3A_NOREPO" "cd $G3A_CD $G3A_CDD && git restore f"            ask
+run_case_in "pushd-restore-ask"             "$G3A_NOREPO" "pushd $G3A_CD && git restore f"                  ask
+run_case_in "cd-comment-semicolon-ask"      "$G3A_NOREPO" "cd $G3A_CD && git restore f # a; b"              ask
+run_case "watch-quoted-rm-root-deny"        "watch -n 5 'rm -rf /'"                                         deny
+
 echo "--- deny text never echoes the arguments of env"
 G3A_OUT=$(printf '%s' '{"event":"PreToolUse","tool_name":"Bash","tool_input":{"command":"env API_KEY=not-a-secret-marker"}}' | AGENT_GATE_SINK_DIR="$AGENT_GATE_SINK_DIR" bash "$HOOK" 2>/dev/null || true)
 if [[ "$G3A_OUT" == *'"permissionDecision": "deny"'* && "$G3A_OUT" != *not-a-secret-marker* ]]; then
@@ -2560,6 +2640,106 @@ run_case "rm-rf-local-allow"        'rm -rf build dist'                    allow
 run_case "rm-r-dotdir-allow"        'rm -r .cache'                         allow
 run_case "rm-file-abs-allow"        'rm /tmp/x.txt'                        allow
 run_case "rm-f-abs-allow"           'rm -f /tmp/x.txt'                     allow
+# rule 1 (rm -rf pre-filter) still treats every target starting at / ~ $HOME ${HOME} .. as
+# broad, except a path below a temp root (/tmp, /private/tmp, /var/folders) with no . or ..
+# segment and not a bare glob right after the root. Every target is checked, not the first.
+# The parent must already exist as a real directory, so allow cases run in a fresh fixture.
+# /private/tmp and /var/folders exist only on macOS; elsewhere those cases reuse the fixture.
+RMOK_DIR=""
+RMLINK_DIR=""
+RMOK_VF_MADE=""
+_rm_fixture_cleanup() {
+  local d
+  for d in "$RMOK_DIR" "$RMLINK_DIR" "$RMOK_VF_MADE"; do
+    [[ -n "$d" && -d "$d" ]] && rm -rf "$d"
+  done
+}
+trap '_rm_fixture_cleanup; [[ -n "$_PTG_OWN_SINK" ]] && rm -rf "$_PTG_OWN_SINK"' EXIT
+RMOK_DIR=$(mktemp -d /tmp/rmok-XXXXXX)
+mkdir "$RMOK_DIR/a.b_c-1" "$RMOK_DIR/real"
+RMOK_PRIV="$RMOK_DIR"
+[[ -d "/private$RMOK_DIR" ]] && RMOK_PRIV="/private$RMOK_DIR"
+RMOK_VF="$RMOK_DIR"
+RMOK_VF_UP="/var/folders/ab/cd"
+case "${TMPDIR:-}" in
+  /var/folders/*)
+    RMOK_VF=$(mktemp -d "${TMPDIR%/}/rmvf-XXXXXX")
+    RMOK_VF_MADE="$RMOK_VF"
+    RMOK_VF_UP=$(dirname "$(dirname "$RMOK_VF")")
+    ;;
+esac
+run_case "rm-rf-tmp-allow"          'rm -rf /tmp/build-x'                  allow
+run_case "rm-fr-private-tmp-allow"  "rm -fr $RMOK_PRIV/x"                  allow
+run_case "rm-rf-var-folders-allow"  "rm -rf $RMOK_VF/x"                    allow
+run_case "rm-rf-two-tmp-allow"      "rm -rf $RMOK_DIR/a $RMOK_PRIV/b"      allow
+run_case "rm-rf-tmp-missing-parent-deny" "rm -rf $RMOK_DIR/missing/x"      deny
+# below /var/folders only inside the per-user <a>/<b>/<T|C|X> level, never a whole user area
+run_case "rm-rf-var-folders-user-area-deny" "rm -rf $RMOK_VF_UP"           deny
+# the parent is checked before the command runs, so the carve-out needs the command to be that
+# one rm alone: anything else on the line (however a link tool is spelled) voids it
+run_case "rm-rf-tmp-chained-deny"   "rm -rf $RMOK_DIR/a; ls"               deny
+run_case "rm-rf-tmp-newline-deny"   "rm -rf $RMOK_DIR/a
+ls"                                                                        deny
+run_case "rm-rf-tmp-var-ln-deny" \
+  "rm -rf $RMOK_DIR/real; L=ln; \$L -s \$HOME $RMOK_DIR/real; rm -rf $RMOK_DIR/real/Documents" deny
+run_case "rm-rf-tmp-quoted-ln-deny" \
+  "l''n -s / $RMOK_DIR/real && rm -rf $RMOK_DIR/real/etc"                  deny
+run_case "rm-rf-tmp-git-checkout-deny" \
+  "git checkout links && rm -rf $RMOK_DIR/real/etc"                        deny
+run_case "rm-rf-tmp-ln-same-cmd-deny" 'ln -s / /tmp/x && rm -rf /tmp/x/etc' deny
+run_case "rm-rf-tmp-relink-deny" \
+  "rm -rf $RMOK_DIR/real && ln -s / $RMOK_DIR/real && rm -rf $RMOK_DIR/real/etc" deny
+run_case "rm-rf-tmp-mv-link-deny" \
+  "rm -rf $RMOK_DIR/real && mv $RMOK_DIR/up $RMOK_DIR/real && rm -rf $RMOK_DIR/real/etc" deny
+run_case "rm-rf-tmp-py-symlink-deny" \
+  "python3 -c 'import os; os.symlink(\"/\", \"$RMOK_DIR/real\")' && rm -rf $RMOK_DIR/real/etc" deny
+run_case "rm-rf-tmp-root-deny"      'rm -rf /tmp'                          deny
+run_case "rm-rf-tmp-slash-deny"     'rm -rf /private/tmp/'                 deny
+run_case "rm-rf-tmp-glob-deny"      'rm -rf /tmp/*'                        deny
+run_case "rm-rf-tmp-escape-deny"    'rm -rf /tmp/../..'                    deny
+run_case "rm-rf-tmp-dotseg-deny"    'rm -rf /tmp/x/../../etc'              deny
+# the carve-out is literal-only: anything the shell expands later is denied
+run_case "rm-rf-tmp-plain-allow"    "rm -rf $RMOK_DIR/a.b_c-1/x.log"       allow
+run_case "rm-rf-tmp-brace-deny"     'rm -rf /tmp/{x,../../etc}'            deny
+run_case "rm-rf-tmp-backslash-deny" 'rm -rf /tmp/\.\./\.\./etc'            deny
+run_case "rm-rf-tmp-var-deny"       'rm -rf /tmp/$D'                       deny
+run_case "rm-rf-tmp-brace-var-deny" 'rm -rf /tmp/${D}'                     deny
+run_case "rm-rf-tmp-cmdsub-deny"    'rm -rf /tmp/$(echo x)'                deny
+run_case "rm-rf-tmp-backtick-deny"  'rm -rf /tmp/`echo x`'                 deny
+run_case "rm-rf-tmp-qglob-deny"     'rm -rf /tmp/?*'                       deny
+run_case "rm-rf-tmp-class-deny"     'rm -rf /tmp/[a-z]*'                   deny
+run_case "rm-rf-tmp-quote-deny"     "rm -rf /tmp/'../../etc'"              deny
+run_case "rm-rf-tmp-trailing-deny"  'rm -rf /tmp/link/'                    deny
+# a symlink under /tmp that leaves the temp root: its parent is resolved before allowing
+RMLINK_DIR=$(mktemp -d /tmp/rmlink-XXXXXX)
+ln -s / "$RMLINK_DIR/up"
+ln -s "$RMOK_DIR/a.b_c-1" "$RMLINK_DIR/in"
+run_case "rm-rf-tmp-symlink-out-deny" "rm -rf $RMLINK_DIR/up/etc"          deny
+run_case "rm-rf-tmp-symlink-in-deny"  "rm -rf $RMLINK_DIR/in/x"            deny
+run_case "rm-rf-tmp-real-sub-allow"   "rm -rf $RMLINK_DIR/sub"             allow
+_rm_fixture_cleanup
+RMOK_DIR="" RMLINK_DIR="" RMOK_VF_MADE=""
+trap '[[ -n "$_PTG_OWN_SINK" ]] && rm -rf "$_PTG_OWN_SINK"' EXIT
+run_case "rm-rf-etc-deny"           'rm -rf /etc'                          deny
+run_case "rm-rf-usr-lib-deny"       'rm -rf /usr/lib'                      deny
+run_case "rm-rf-users-home-deny"    'rm -rf /Users/<name>'                 deny
+run_case "rm-rf-home-docs-deny"     'rm -rf ~/Documents'                   deny
+run_case "rm-rf-home-sub-deny"      'rm -rf $HOME/projects'                deny
+run_case "rm-rf-home-up-deny"       'rm -rf $HOME/..'                      deny
+run_case "rm-rf-tilde-up-deny"      'rm -rf ~/..'                          deny
+run_case "rm-rf-parent-up-deny"     'rm -rf ../..'                         deny
+run_case "rm-rf-parent-sib-deny"    'rm -rf ../sibling-build'              deny
+run_case "rm-rf-root-dot-deny"      'rm -rf /.'                            deny
+run_case "rm-rf-root-dot-slash-deny" 'rm -rf /./'                          deny
+run_case "rm-rf-dashdash-root-deny" 'rm -rf -- /'                          deny
+run_case "rm-rf-later-home-deny"    'rm -rf build ~/x'                     deny
+run_case "rm-rf-root-glob-deny"     'rm -rf /*'                            deny
+run_case "rm-rf-tilde-deny"         'rm -rf ~'                             deny
+run_case "rm-rf-tilde-slash-deny"   'rm -rf ~/'                            deny
+run_case "rm-rf-brace-home-deny"    'rm -rf ${HOME}'                       deny
+run_case "rm-rf-parent-deny"        'rm -rf ..'                            deny
+run_case "rm-rf-root-second-deny"   'rm -rf /tmp/x /'                      deny
+run_case "rm-rf-root-chained-deny"  'rm -rf / && ls'                       deny
 run_case "rm-msg-mention-allow"     'git commit -m "fix: rm -r / mention"' allow
 
 echo "--- force-push short forms to main/master"

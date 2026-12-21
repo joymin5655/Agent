@@ -206,6 +206,10 @@ jq -e '.roles as $r | ["cross-review", "second-opinion-review", "second-opinion-
 check "review-roles-are-readonly" $?
 jq -e '.roles.implementer | (.readonly // false) == false' "$REGISTRY" >/dev/null 2>&1
 check "implementer-is-not-readonly" $?
+# research-google: open-web research through the worker's --web allowlist, no fallback.
+jq -e '.roles["research-google"] | .backend == "gemini" and .tier == "MID" and .readonly == true
+       and .args_extra == ["--web"] and .fallback == null' "$REGISTRY" >/dev/null 2>&1
+check "research-google-role-shape" $?
 jq -e '.roles | to_entries | all(.value | ((has("readonly") | not) or (.readonly | type == "boolean")))' \
   "$REGISTRY" >/dev/null 2>&1
 check "readonly-is-a-boolean" $?
@@ -226,6 +230,26 @@ check "codex-timeout-at-least-600s" $?
 # docs/model-routing.md names the advisor role, so it stays.
 jq -e '.roles.advisor.backend == "codex"' "$REGISTRY" >/dev/null 2>&1
 check "advisor-role-kept" $?
+
+# account_slots opts a backend into the policy's --accounts handshake (call-worker.sh); the
+# antigravity lane is the one that runs on several local accounts.
+jq -e '[.backends[] | select(has("account_slots")) | .account_slots | type == "boolean"] | all' \
+    "$REGISTRY" >/dev/null 2>&1
+check "account-slots-is-a-boolean" $?
+jq -e '.backends.gemini.account_slots == true' "$REGISTRY" >/dev/null 2>&1
+check "gemini-lane-has-account-slots" $?
+
+# account_home maps a policy-picked account to a login directory (call-worker.sh): only CODEX_HOME,
+# a dotted lowercase prefix ending in "-", and only on an account_slots backend.
+jq -e '[.backends[] | select(has("account_home"))
+        | (.account_slots == true) and (.account_home | type == "object")
+          and (.account_home.env == "CODEX_HOME")
+          and (.account_home.prefix | type == "string" and test("\\A\\.[a-z][a-z0-9]*-\\z"))] | all' \
+    "$REGISTRY" >/dev/null 2>&1
+check "account-home-shape" $?
+jq -e '.backends.codex.account_slots == true and .backends.codex.account_home == {env: "CODEX_HOME", prefix: ".codex-"}' \
+    "$REGISTRY" >/dev/null 2>&1
+check "codex-lane-has-account-home" $?
 
 echo
 echo "=== Results: $PASS passed, $FAIL failed ==="

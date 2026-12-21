@@ -43,7 +43,36 @@
 #     and is asked per candidate backend right before it would run, WHETHER OR NOT
 #     AGENT_WORKER_YES=1 is set:
 #         "$AGENT_WORKER_POLICY_CMD" check --lane <vendor> --role <role> --hold <pid>
-#     exit 0  = go ahead (approval "policy")
+#     A backend with "account_slots": true in the registry is asked with --accounts appended,
+#     and, when the role carries a tier (MID|TOP in the registry), with --tier <tier> after it:
+#         "$AGENT_WORKER_POLICY_CMD" check --lane <vendor> --role <role> --hold <pid> --accounts --tier <tier>
+#     so the policy can pick an account that serves that tier. --tier is never sent without
+#     --accounts, and a tierless role is asked without it. A policy that does not accept --tier
+#     answers bad_args (exit not 0/3/75) and the lane fails closed like any bad answer.
+#     exit 0  = go ahead (approval "policy"); for such a backend its JSON stdout may carry
+#               "account": "<name>" (^[a-z][a-z0-9]{0,15}$) = run on that local account: the
+#               name reaches ONLY that candidate's preflight and worker as AGENT_WORKER_ACCOUNT
+#               (adapters/antigravity/README.md "Accounts"). No "account" (or null) = the
+#               default slot, as without --accounts. Any other value is a bad answer: exit 3.
+#               Only stdout is read, and only as a whole JSON stream: two or more documents
+#               are a bad answer; stdout that is not JSON names no account unless it mentions
+#               "account" (then a bad answer). stderr only supplies a fallback reason.
+#               An inherited AGENT_WORKER_ACCOUNT is removed at start, so a caller never picks
+#               the account, and it is reset for every candidate. A policy that does not
+#               accept --accounts (any exit but 0/3/75) fails closed like any other bad answer.
+#               A backend that also declares "account_home": {"env": "CODEX_HOME", "prefix": ".codex-"}
+#               (the codex lane; account_slots must be true, env must be exactly CODEX_HOME,
+#               prefix must match ^\.[a-z][a-z0-9]*-$, else a registry error, exit 2) maps the
+#               picked account to a separate login directory: $HOME/<prefix><account>. Before that
+#               candidate's preflight or worker runs, the directory must exist, be a real
+#               directory (not a symlink), be owned by the current user and not be group- or
+#               world-writable; any failure makes the candidate unavailable (like a failed
+#               preflight: "account home <dir> is missing|a symlink|not a directory|not owned by
+#               you|writable by others"), so the fallback / exit-127 logic runs as usual. On
+#               success <env>=<dir> reaches ONLY that candidate's preflight and worker (and the
+#               model self-heal lookup for it), alongside AGENT_WORKER_ACCOUNT. With no account
+#               the environment is left exactly as the caller had it (an inherited CODEX_HOME
+#               stays, an unset one stays unset).
 #     exit 3  = not approved: runs only with AGENT_WORKER_YES=1 (a person approved this
 #               invocation; approval "user"), else this script exits 3
 #     exit 75 = capped: that backend is reported unavailable as "capped: <reason>" and the
@@ -83,9 +112,12 @@
 #     secret-content-scan.py LEDGER_FILES); the appends here are not agent commands.
 #   - The worker (and its preflight probe) runs with AGENT_LANE=<role> in its environment,
 #     so a vendor CLI's own session start/stop hooks can tell a dispatched lane from a
-#     person's session. A role with "readonly": true gets `--sandbox read-only` on a codex
-#     CLI, ahead of the role's args_extra; any other sandbox argument in that argv is a
-#     registry error (exit 2), because codex lets a later flag win.
+#     person's session. A role with "readonly": true gets `--sandbox read-only` and (unless
+#     cmd, tier args or args_extra already has it) `--skip-git-repo-check` on a codex CLI,
+#     ahead of the role's args_extra, plus a fixed isolation preamble leading the lane's stdin
+#     (a per-call copy: preamble, blank line, original prompt; no positional prompt). Any
+#     other sandbox argument in that argv is a registry error (exit 2), because codex lets a
+#     later flag win.
 #   - AGENT_WORKER_DISABLE="<name>[,<name>...]" (comma/whitespace/newline
 #     separated) refuses the named backends —
 #     a name is a backend ("gemini") or a vendor ("google" = every backend with
@@ -127,6 +159,9 @@
 #                    AGENT_WORKER_KILL_GRACE_S, AGENT_WORKER_PREFLIGHT_TIMEOUT_S
 set -euo pipefail
 
+# Only the usage policy picks an account (header): never one the caller's environment carries.
+unset AGENT_WORKER_ACCOUNT
+
 # Captures and ledger rows can quote reviewed code: owner-only files. The worker, its preflight
 # and the policy get the caller's umask back (an implementer's edits must keep normal modes).
 CALLER_UMASK="$(umask)"
@@ -141,6 +176,10 @@ PROJECT_KEY="${PROJECT_KEY:-unkeyed}"
 HOME_DIR="${HOME:-$(cd ~ 2>/dev/null && pwd || true)}"
 WORKERS_DIR="${AGENT_WORKERS_DIR:-$HOME_DIR/.agent/workers/$PROJECT_KEY}"
 LOGS_DIR="${AGENT_LOGS_DIR:-$HOME_DIR/.agent/logs}"
+
+# Fixed one-line preamble for every read-only codex role (leads that lane's stdin; no
+# positional prompt).
+readonly CODEX_READONLY_PREAMBLE='You are a dispatched, non-interactive, read-only lane. Your task is the prompt after this line. Read instruction files such as AGENTS.md or CLAUDE.md only as conventions to check the work against; do not perform their session-start, coordination, task-tracking, memory-capture or browser steps.'
 
 ROLE="${1:-}"
 if [[ -z "$ROLE" ]]; then
@@ -238,6 +277,7 @@ done
 # The prompt is consumed once so both primary and fallback can replay it.
 PROMPT_TMP="$(mktemp)"
 OUT_TMP="$(mktemp)"
+CALL_PROMPT_TMP=""   # per-call stdin copy for a read-only codex lane (preamble + prompt)
 # Gateway isolation (see header): a fresh, empty, process-owned directory that no
 # repository can plant a profile into. mktemp -d, not a fixed path under the
 # repo — a fixed path is plantable before the run, which is the same TOCTOU the
@@ -246,12 +286,18 @@ NEUTRAL_CWD="$(mktemp -d)"
 [[ -n "$NEUTRAL_CWD" && -d "$NEUTRAL_CWD" ]] \
     || { echo "call-worker: could not create a neutral working directory for gateway dispatch — refusing" >&2; exit 2; }
 cleanup() {
-    rm -f "$PROMPT_TMP" "$OUT_TMP"
+    rm -f "$PROMPT_TMP" "$OUT_TMP" ${CALL_PROMPT_TMP:+"$CALL_PROMPT_TMP"}
     if [[ -n "${NEUTRAL_CWD:-}" && -d "$NEUTRAL_CWD" ]]; then rm -rf "$NEUTRAL_CWD"; fi
 }
 trap cleanup EXIT INT TERM
 cat > "$PROMPT_TMP"
 START_S=$SECONDS
+
+# CANDIDATE_ACCOUNT — the account the policy picked for the candidate being run ("" = none);
+# reset for every candidate so one candidate's account never reaches the next.
+CANDIDATE_ACCOUNT=""
+# CANDIDATE_HOME_ENV — "<env>=<dir>" for the candidate's account home ("" = none); reset like the account.
+CANDIDATE_HOME_ENV=""
 
 # policy_gate <name> <lane> — ask AGENT_WORKER_POLICY_CMD whether this candidate may run now.
 # 0 = go ahead (APPROVAL settled: "policy", or "user" when the policy said 3 and a person
@@ -263,11 +309,18 @@ START_S=$SECONDS
 # timeout kills whatever it spawned too; the watchdog is silenced so it cannot keep a
 # caller's stdout pipe open after the policy has answered.
 policy_gate() {
-    local name="$1" lane="$2" out prc=0 pid wpid reason
-    out="$(mktemp)"
+    local name="$1" lane="$2" out err prc=0 pid wpid reason acct_v acct_bad="" jstream=0
+    local pargs=(check --lane "$lane" --role "$ROLE" --hold "$$") want_accounts=0
+    CANDIDATE_ACCOUNT=""
+    if [[ "$(jq -r --arg b "$name" '.backends[$b].account_slots == true' "$BACKENDS_FILE" 2>/dev/null || true)" == "true" ]]; then
+        want_accounts=1
+        pargs+=(--accounts)
+        [[ -n "$ROLE_TIER" ]] && pargs+=(--tier "$ROLE_TIER")
+    fi
+    out="$(mktemp)"; err="$(mktemp)"
     ( umask "$CALLER_UMASK"
-      exec python3 -c 'import os, sys; os.setpgrp(); os.execv(sys.argv[1], sys.argv[1:])' \
-          "$POLICY_CMD" check --lane "$lane" --role "$ROLE" --hold "$$" ) </dev/null >"$out" 2>&1 &
+      exec python3 -I -c 'import os, sys; os.setpgrp(); os.execv(sys.argv[1], sys.argv[1:])' \
+          "$POLICY_CMD" "${pargs[@]}" ) </dev/null >"$out" 2>"$err" &
     pid=$!
     ( sleep "$POLICY_TIMEOUT_S" \
         && { kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null; } ) >/dev/null 2>&1 &
@@ -275,14 +328,54 @@ policy_gate() {
     wait "$pid" || prc=$?
     kill "$wpid" 2>/dev/null || true
     wait "$wpid" 2>/dev/null || true
-    # The reason is a JSON "reason" field, else the first line of output. One line with
-    # control characters stripped: it lands in a capture header and on stderr.
-    reason="$(jq -r 'if type == "object" then ((.reason // "") | tostring | split("\n")[0]) else "" end' "$out" 2>/dev/null || true)"
-    [[ -n "$reason" ]] || reason="$(grep -m1 '[^[:space:]]' "$out" 2>/dev/null | sed -E 's/^[Rr]eason:[[:space:]]*//' || true)"
+    # The policy's answer is its stdout alone; stderr only ever supplies a fallback reason. stdout
+    # "is JSON" only when jq -s reads all of it (a stream of documents): garbage after a document,
+    # a NUL byte or a partial document is not JSON, whatever jq could salvage from the front.
+    acct_v=none
+    # jq stops reading at a NUL byte without an error, so a NUL anywhere means "not JSON".
+    # shellcheck disable=SC2094  # both ends of the pipe only read $out
+    if LC_ALL=C tr -d '\000' <"$out" | cmp -s - "$out" && jq -s . "$out" >/dev/null 2>&1; then jstream=1; fi
+    # The reason is a JSON "reason" field of stdout, else the first non-blank line of stdout, else
+    # of stderr. One line with control characters stripped: it lands in a capture header and on stderr.
+    reason=""
+    if [[ $jstream -eq 1 ]]; then
+        reason="$(jq -s -r 'map(select(type == "object") | (.reason // "") | tostring | split("\n")[0]) | map(select(. != "")) | first // ""' "$out" 2>/dev/null || true)"
+    fi
+    [[ -n "$reason" ]] || reason="$(LC_ALL=C grep -a -m1 '[^[:space:]]' "$out" 2>/dev/null | sed -E 's/^[Rr]eason:[[:space:]]*//' || true)"
+    [[ -n "$reason" ]] || reason="$(LC_ALL=C grep -a -m1 '[^[:space:]]' "$err" 2>/dev/null | sed -E 's/^[Rr]eason:[[:space:]]*//' || true)"
     reason="$(printf '%s' "${reason:-no reason given}" | LC_ALL=C tr -d '\000-\037\177' | cut -c1-200)"
+    # The account (only when --accounts was passed and the policy said go): 0 documents, a
+    # non-object, no "account" or null = none; exactly one object whose account is a string of the
+    # account-name shape = that account; anything else is a bad answer. jq does the shape check
+    # (\A..\z, not ^..$: a trailing newline must not pass). stdout that is not JSON at all names
+    # no account (a plain-text policy) unless it mentions "account", then it is a bad answer.
+    if [[ $want_accounts -eq 1 && $prc -eq 0 ]]; then
+        if [[ $jstream -eq 1 ]]; then
+            acct_v="$(jq -s -r 'if length == 0 then "none"
+                                elif length > 1 then "bad"
+                                else .[0] as $d
+                                  | if ($d | type) != "object" or ($d | has("account") | not) or $d.account == null then "none"
+                                    elif ($d.account | type) == "string" and ($d.account | test("\\A[a-z][a-z0-9]{0,15}\\z")) then "ok:" + $d.account
+                                    else "bad" end end' "$out" 2>/dev/null)" || acct_v=bad
+            acct_bad="$(jq -s -r '.[0] | if type == "object" and has("account") then (.account | tostring | split("\n")[0]) else "" end' "$out" 2>/dev/null | LC_ALL=C tr -d '\000-\037\177' | cut -c1-200 || true)"
+        elif LC_ALL=C grep -a -q '"account"' "$out"; then
+            acct_v=bad
+        fi
+    fi
+    rm -f "$err"
     rm -f "$out"
     case "$prc" in
-        0)  APPROVAL="policy"
+        0)  case "$acct_v" in
+                ""|none) ;;
+                ok:*) if [[ "$acct_v" == *$'\n'* ]]; then acct_v=bad; else CANDIDATE_ACCOUNT="${acct_v#ok:}"; fi ;;
+                *) acct_v=bad ;;
+            esac
+            if [[ "$acct_v" == bad ]]; then
+                CANDIDATE_ACCOUNT=""
+                echo "call-worker: policy answered an account that is not a valid account name ('${acct_bad:-?}') for lane '$lane' — failing closed" >&2
+                exit 3
+            fi
+            APPROVAL="policy"
             return 0 ;;
         75) UNAVAILABLE_REASON="capped: $reason"
             echo "call-worker: backend '$name' unavailable — $UNAVAILABLE_REASON" >&2
@@ -293,7 +386,10 @@ policy_gate() {
                 return 0
             fi
             echo "call-worker: policy did not approve '$ROLE' on lane '$lane' (exit 3): $reason" >&2 ;;
-        *)  echo "call-worker: policy command exited $prc for lane '$lane' (want 0, 3 or 75; $reason) — failing closed" >&2 ;;
+        *)  echo "call-worker: policy command exited $prc for lane '$lane' (want 0, 3 or 75; $reason) — failing closed" >&2
+            if [[ $want_accounts -eq 1 ]]; then
+                echo "call-worker: backend '$name' sets account_slots, so its policy must accept --accounts (check --lane ... --hold ... --accounts)" >&2
+            fi ;;
     esac
     exit 3
 }
@@ -333,6 +429,8 @@ UNAVAILABLE_REASON=""
 EXTRA_ARGV=()
 run_backend() {
     local name="$1" timeout_s grace_s rc=0 pid wpid
+    CANDIDATE_ACCOUNT=""
+    CANDIDATE_HOME_ENV=""
     jq -e --arg b "$name" '.backends[$b]' "$BACKENDS_FILE" >/dev/null 2>&1 \
         || { echo "call-worker: backend '$name' not defined in $BACKENDS_FILE" >&2; return 64; }
     # v2: a declared backend can be switched off — refuse loudly, never silently.
@@ -377,6 +475,24 @@ run_backend() {
         UNAVAILABLE_REASON="backend '$name' CLI '${cmd[0]}' not found"
         return 127
     fi
+    # account_home registry shape (header): checked for every candidate that declares it.
+    local ah_env="" ah_prefix=""
+    if [[ "$(jq -r --arg b "$name" '.backends[$b] | has("account_home")' "$BACKENDS_FILE")" == "true" ]]; then
+        ah_env="$(jq -r --arg b "$name" '.backends[$b].account_home | if type == "object" and (.env | type) == "string" then .env else "" end' "$BACKENDS_FILE")"
+        ah_prefix="$(jq -r --arg b "$name" '.backends[$b].account_home | if type == "object" and (.prefix | type) == "string" then .prefix else "" end' "$BACKENDS_FILE")"
+        if [[ "$(jq -r --arg b "$name" '.backends[$b].account_slots == true' "$BACKENDS_FILE")" != "true" ]]; then
+            echo "call-worker: backend '$name' declares account_home without account_slots: true in $BACKENDS_FILE" >&2
+            return 64
+        fi
+        if [[ "$ah_env" != "CODEX_HOME" ]]; then
+            echo "call-worker: backend '$name' account_home.env must be exactly CODEX_HOME in $BACKENDS_FILE" >&2
+            return 64
+        fi
+        if [[ ! "$ah_prefix" =~ ^\.[a-z][a-z0-9]*-$ ]]; then
+            echo "call-worker: backend '$name' account_home.prefix must match ^\\.[a-z][a-z0-9]*-\$ in $BACKENDS_FILE" >&2
+            return 64
+        fi
+    fi
     # Usage policy (AGENT_WORKER_POLICY_CMD): asked last before any spend, so before the
     # preflight too (a probe can itself be a billable inference call), and asked even with
     # AGENT_WORKER_YES=1 (header). Only the host's own anthropic subscription is exempt
@@ -387,6 +503,30 @@ run_backend() {
         if [[ $WORKER_YES -eq 1 ]]; then APPROVAL="user"; else APPROVAL="policy"; fi
     else
         policy_gate "$name" "${bvendor:-$name}" || return $?
+    fi
+    # Account home (header): only when the policy picked an account for a backend with account_home.
+    # Nothing of that candidate runs — preflight included — until the directory passes every check.
+    if [[ -n "$ah_env" && -n "$CANDIDATE_ACCOUNT" ]]; then
+        local ah_dir="$HOME_DIR/$ah_prefix$CANDIDATE_ACCOUNT" ah_why="" ah_mode ah_uid
+        if [[ -L "$ah_dir" ]]; then ah_why="a symlink"
+        elif [[ ! -e "$ah_dir" ]]; then ah_why="missing"
+        elif [[ ! -d "$ah_dir" ]]; then ah_why="not a directory"
+        else
+            # GNU form first: GNU stat reads `-f` as --file-system, prints that block for the
+            # directory and fails on the '%u' operand, which would glue garbage onto the value.
+            # BSD stat rejects `-c` without writing to stdout, so the fallback stays clean.
+            ah_uid="$(stat -c %u "$ah_dir" 2>/dev/null || stat -f %u "$ah_dir" 2>/dev/null || true)"
+            ah_mode="$(stat -c %a "$ah_dir" 2>/dev/null || stat -f %Lp "$ah_dir" 2>/dev/null || true)"
+            if [[ "$ah_uid" != "$(id -u)" ]]; then ah_why="not owned by you"
+            elif [[ ! "$ah_mode" =~ ^[0-7]+$ ]] || (( (8#$ah_mode & 8#022) != 0 )); then ah_why="writable by others"
+            fi
+        fi
+        if [[ -n "$ah_why" ]]; then
+            UNAVAILABLE_REASON="backend '$name' account home $ah_dir is $ah_why"
+            echo "call-worker: $UNAVAILABLE_REASON" >&2
+            return 125
+        fi
+        CANDIDATE_HOME_ENV="$ah_env=$ah_dir"
     fi
     # Gateway isolation (see header). Any non-empty "gateway" value isolates —
     # including a malformed one: an unrecognized shape is treated as "this
@@ -431,10 +571,14 @@ run_backend() {
         fi
         [[ "$pf_timeout" =~ ^[0-9]+$ ]] \
             || { echo "call-worker: AGENT_WORKER_PREFLIGHT_TIMEOUT_S is not numeric ('$pf_timeout') — the watchdog would silently never fire" >&2; return 64; }
+        local acct_env=()
+        if [[ -n "$CANDIDATE_ACCOUNT" ]]; then acct_env=(AGENT_WORKER_ACCOUNT="$CANDIDATE_ACCOUNT"); fi
+        if [[ -n "$CANDIDATE_HOME_ENV" ]]; then acct_env+=("$CANDIDATE_HOME_ENV"); fi
         ( cd "$dispatch_cwd" && umask "$CALLER_UMASK" && exec env \
             AGENT_BACKENDS_FILE="$BACKENDS_FILE" \
             AGENT_PREFLIGHT_LANE="$name" \
             AGENT_LANE="$ROLE" \
+            ${acct_env[@]+"${acct_env[@]}"} \
             "${pf[@]}" ) </dev/null >/dev/null 2>&1 &
         pid=$!
         ( sleep "$pf_timeout" && kill -KILL "$pid" 2>/dev/null ) &
@@ -476,10 +620,28 @@ run_backend() {
             return 64
         fi
         cmd+=(--sandbox read-only)
+        # The sandbox makes codex's git-repo check pointless, and a gate may dispatch from an
+        # empty folder. codex rejects the flag twice, so skip it when cmd, tier args or
+        # args_extra carry it.
+        local has_skip=0
+        for arg in "${cmd[@]}" ${role_extra[@]+"${role_extra[@]}"}; do
+            [[ "$arg" == "--skip-git-repo-check" ]] && has_skip=1
+        done
+        [[ $has_skip -eq 1 ]] || cmd+=(--skip-git-repo-check)
     fi
     cmd+=(${role_extra[@]+"${role_extra[@]}"})
     local extra
     for extra in ${EXTRA_ARGV[@]+"${EXTRA_ARGV[@]}"}; do cmd+=("$extra"); done
+    # Isolation preamble: leads the lane's stdin (preamble line, blank line, original prompt);
+    # no positional prompt, so codex reads its instructions from stdin. A per-call copy: the
+    # self-heal retry gets it once and a fallback backend never does; PROMPT_TMP is unchanged.
+    local stdin_file="$PROMPT_TMP"
+    if [[ "${cmd[0]##*/}" == "codex" && "$ROLE_READONLY" == "true" ]]; then
+        [[ -n "$CALL_PROMPT_TMP" ]] && rm -f "$CALL_PROMPT_TMP"
+        CALL_PROMPT_TMP="$(mktemp)"
+        { printf '%s\n\n' "$CODEX_READONLY_PREAMBLE"; cat "$PROMPT_TMP"; } > "$CALL_PROMPT_TMP"
+        stdin_file="$CALL_PROMPT_TMP"
+    fi
     timeout_s="${AGENT_WORKER_TIMEOUT_S:-$(jq -r --arg b "$name" '.backends[$b].timeout_s // 300' "$BACKENDS_FILE")}"
     [[ "$timeout_s" =~ ^[0-9]+$ ]] \
         || { echo "call-worker: backend '$name' timeout_s is not numeric ('$timeout_s') — the watchdog would silently never fire" >&2; return 64; }
@@ -490,8 +652,12 @@ run_backend() {
     # non-gateway backend dispatch_cwd is $PWD, i.e. byte-for-byte the previous
     # behavior (the caller's cwd is inherited); only gateway backends move. The
     # export lives and dies with this subshell: AGENT_LANE marks the process as a
-    # dispatched lane (see header), whatever the caller's own environment says.
-    ( cd "$dispatch_cwd" && umask "$CALLER_UMASK" && export AGENT_LANE="$ROLE" && exec "${cmd[@]}" ) < "$PROMPT_TMP" > "$OUT_TMP" 2>&1 &
+    # dispatched lane (see header), whatever the caller's own environment says. The account the
+    # policy picked for THIS candidate rides the same way (the inherited one was removed at start).
+    ( cd "$dispatch_cwd" && umask "$CALLER_UMASK" && export AGENT_LANE="$ROLE" \
+        && { if [[ -n "$CANDIDATE_ACCOUNT" ]]; then export AGENT_WORKER_ACCOUNT="$CANDIDATE_ACCOUNT"; fi; } \
+        && { if [[ -n "$CANDIDATE_HOME_ENV" ]]; then export "${CANDIDATE_HOME_ENV?}"; fi; } \
+        && exec "${cmd[@]}" ) < "$stdin_file" > "$OUT_TMP" 2>&1 &
     pid=$!
     # TERM at timeout, KILL after a grace period — a CLI wrapper that traps or
     # fails to forward TERM must not defeat the timeout guarantee.
@@ -501,6 +667,7 @@ run_backend() {
     wait "$pid" || rc=$?
     kill "$wpid" 2>/dev/null || true
     wait "$wpid" 2>/dev/null || true
+    [[ -n "$CALL_PROMPT_TMP" ]] && { rm -f "$CALL_PROMPT_TMP"; CALL_PROMPT_TMP=""; }
     record_author "$bvendor" || true
     # SIGTERM (143) / SIGKILL (137) can only come from the watchdog in this
     # process tree — report the conventional timeout code (race-free: no
@@ -513,6 +680,8 @@ FALLBACK_REASON=""
 BACKEND_USED="$PRIMARY"
 rc=0
 run_backend "$PRIMARY" || rc=$?
+# The primary's account home, kept apart from CANDIDATE_HOME_ENV (which the next run_backend resets).
+PRIMARY_HOME_ENV="$CANDIDATE_HOME_ENV"
 
 # Model self-heal: a codex pin that the vendor retired or the account cannot use
 # fails identically on every call. Only codex's own "ERROR:" lines count: it
@@ -530,7 +699,7 @@ if [[ "$PRIMARY" == "codex" && $rc -ne 0 && $rc -ne 124 ]] \
     running_model="$(sed -n 's/^model: *//p' "$OUT_TMP" | head -n 1)"
     new_model=""
     if [[ -n "$old_model" && "$old_model" == "$running_model" ]]; then
-        new_model="$(python3 "$(dirname "${BASH_SOURCE[0]}")/codex-models.py" upgrade-for "$old_model" 2>/dev/null || true)"
+        new_model="$(env ${PRIMARY_HOME_ENV:+"$PRIMARY_HOME_ENV"} python3 "$(dirname "${BASH_SOURCE[0]}")/codex-models.py" upgrade-for "$old_model" 2>/dev/null || true)"
     fi
     if [[ -n "$new_model" && "$new_model" != "$old_model" ]]; then
         RETRY_REASON="model-unsupported $old_model->$new_model"
@@ -603,6 +772,7 @@ write_capture() {
         echo "role: $ROLE"
         echo "backend: $BACKEND_USED"
         echo "status: $1"
+        [[ -z "$CANDIDATE_ACCOUNT" ]] || echo "account: $CANDIDATE_ACCOUNT"
         echo "captured: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
         [[ -n "$FALLBACK_REASON" ]] && echo "fallback_reason: $FALLBACK_REASON"
         [[ -n "$RETRY_REASON" ]] && echo "retry_reason: $RETRY_REASON"

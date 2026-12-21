@@ -123,7 +123,7 @@ apply_template() {
     # which is acceptable.
     sed "s|{{FRAMEWORK_ROOT}}|$FRAMEWORK_ROOT|g" "$src" > "$rendered"
     if [[ "$src" == "$FRAMEWORK_ROOT/adapters/codex/AGENTS.global.md.template" ]]; then
-        python3 - "$FRAMEWORK_ROOT" "$rendered" <<'PY_SYNC'
+        python3 -I - "$FRAMEWORK_ROOT" "$rendered" <<'PY_SYNC'
 from pathlib import Path
 import runpy
 import sys
@@ -270,16 +270,16 @@ install_codex() {
              "$FRAMEWORK_ROOT/adapters/codex/adapter.py" \
              "$FRAMEWORK_ROOT/adapters/codex/merge-hooks.py"
 
-    # Tier ladder profiles (docs/model-routing.md): quick=LOW, deep=TOP,
-    # installed beside the main config so `codex --profile quick|deep` works.
+    # Tier ladder profiles (docs/model-routing.md): quick=LOW, mid=MID, deep=TOP,
+    # installed beside the main config so `codex --profile quick|mid|deep` works.
     local codex_dir; codex_dir="$(dirname "$target")"
     local prof
-    for prof in quick deep; do
+    for prof in quick mid deep; do
         apply_template "$FRAMEWORK_ROOT/adapters/codex/$prof.config.toml.template" \
                        "$codex_dir/$prof.config.toml"
     done
 
-    # Codex tier families (top=deep, low=quick) live in ~/.agent/codex-tiers.json;
+    # Codex tier families (top=deep, mid=mid, low=quick) live in ~/.agent/codex-tiers.json;
     # core/infra/codex-models.py resolves the actual model from codex's catalog.
     # Copy-if-absent so a user's choice survives re-runs.
     local codex_tiers_file="${AGENT_CODEX_TIERS_FILE:-$HOME/.agent/codex-tiers.json}"
@@ -503,7 +503,7 @@ install_git_hooks() {
 # malformed byte sequence costs only the malformed bytes.
 sanitize_display() {
     local raw="${1-}" out
-    if out="$(printf '%s' "$raw" | python3 -c '
+    if out="$(printf '%s' "$raw" | python3 -I -c '
 import re, sys
 s = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
 s = re.sub("[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]", "", s)
@@ -546,7 +546,7 @@ doctor() {
         local py_path py_ver
         py_path="$(command -v python3)"
         py_ver="$(python3 --version 2>&1)"
-        if python3 -c 'import sys; sys.exit(0 if sys.version_info[:2] >= (3, 9) else 1)' 2>/dev/null; then
+        if python3 -I -c 'import sys; sys.exit(0 if sys.version_info[:2] >= (3, 9) else 1)' 2>/dev/null; then
             add_row PASS "python3 — $py_ver at $py_path (>= 3.9 required)"
         else
             add_row FAIL "python3 — $py_ver at $py_path (< 3.9 required by README)"
@@ -624,7 +624,7 @@ doctor() {
     # 7. agents/master-registry.json parses; every id has a sibling agents/<id>.md;
     #    each md's `model:` frontmatter matches the registry (same drift guard as CI).
     local reg_out reg_rc
-    if reg_out="$(FRAMEWORK_ROOT="$FRAMEWORK_ROOT" python3 - <<'PY' 2>&1
+    if reg_out="$(FRAMEWORK_ROOT="$FRAMEWORK_ROOT" python3 -I - <<'PY' 2>&1
 import json, os, pathlib, re, sys
 root = pathlib.Path(os.environ["FRAMEWORK_ROOT"])
 try:
@@ -663,7 +663,7 @@ PY
 
     # 8. hooks/hooks.json parses; every referenced hook exists and is executable.
     local hj_out hj_rc
-    if hj_out="$(FRAMEWORK_ROOT="$FRAMEWORK_ROOT" python3 - <<'PY' 2>&1
+    if hj_out="$(FRAMEWORK_ROOT="$FRAMEWORK_ROOT" python3 -I - <<'PY' 2>&1
 import json, os, pathlib, sys
 root = pathlib.Path(os.environ["FRAMEWORK_ROOT"])
 try:
@@ -701,8 +701,10 @@ PY
 
     # 9. ~/.agent/plans
     if [[ -d "$HOME/.agent/plans" ]]; then
+        # shellcheck disable=SC2088 # display text, not a path to expand
         add_row PASS "~/.agent/plans — exists"
     else
+        # shellcheck disable=SC2088 # display text, not a path to expand
         add_row WARN "~/.agent/plans — missing; mkdir -p ~/.agent/plans"
     fi
 
@@ -750,7 +752,7 @@ PY
         add_row WARN "hook manifest — declared at ${manifest/#$HOME/~} but no settings file at ${settings/#$HOME/~}"
     else
         local mf_out mf_rc
-        if mf_out="$(MANIFEST="$manifest" SETTINGS="$settings" python3 - <<'PY' 2>&1
+        if mf_out="$(MANIFEST="$manifest" SETTINGS="$settings" python3 -I - <<'PY' 2>&1
 import json, os, sys
 manifest = [l.strip() for l in open(os.environ["MANIFEST"], encoding="utf-8-sig")
             if l.strip() and not l.strip().startswith("#")]
@@ -807,7 +809,7 @@ PY
         add_row PASS "commands scan — no commands dir at ${cmd_dir/#$HOME/~} (check skipped)"
     else
         local pc_out pc_rc
-        if pc_out="$(CMD_DIR="$cmd_dir" python3 - <<'PY' 2>&1
+        if pc_out="$(CMD_DIR="$cmd_dir" python3 -I - <<'PY' 2>&1
 import glob, os, re, sys
 cmd_dir = os.path.abspath(os.environ["CMD_DIR"])
 runtime_root = os.path.dirname(cmd_dir)
@@ -853,7 +855,7 @@ PY
         fi
     fi
 
-    # 13. codex tier profiles — the model-routing ladder expects quick/deep
+    # 13. codex tier profiles — the model-routing ladder expects quick/mid/deep
     #     profile files NEXT TO the local codex config (recent Codex CLI builds
     #     reject inline [profiles.*] tables; see docs/model-routing.md). The
     #     templates have no drift detection after copy time, so this is the
@@ -868,7 +870,7 @@ PY
     else
         local codex_dir prof missing_profiles=""
         codex_dir="$(dirname "$codex_cfg")"
-        for prof in quick deep; do
+        for prof in quick mid deep; do
             [[ -f "$codex_dir/$prof.config.toml" ]] || missing_profiles="${missing_profiles:+$missing_profiles, }$prof.config.toml"
         done
         if [[ -z "$missing_profiles" ]]; then
@@ -877,10 +879,10 @@ PY
             if [[ $cm_rc -eq 10 ]]; then
                 add_row WARN "codex tier profiles — a pinned model differs from codex's catalog; review with: python3 $FRAMEWORK_ROOT/core/infra/codex-models.py check, then: python3 $FRAMEWORK_ROOT/core/infra/codex-models.py apply"
             else
-                add_row PASS "codex tier profiles — quick/deep profiles present beside ${codex_cfg/#$HOME/~}"
+                add_row PASS "codex tier profiles — quick/mid/deep profiles present beside ${codex_cfg/#$HOME/~}"
             fi
         else
-            add_row WARN "codex tier profiles — missing $missing_profiles beside ${codex_cfg/#$HOME/~}; copy adapters/codex/{quick,deep}.config.toml.template or re-run setup.sh --codex (tier ladder: docs/model-routing.md)"
+            add_row WARN "codex tier profiles — missing $missing_profiles beside ${codex_cfg/#$HOME/~}; copy adapters/codex/{quick,mid,deep}.config.toml.template or re-run setup.sh --codex (tier ladder: docs/model-routing.md)"
         fi
     fi
 
@@ -959,7 +961,7 @@ PY
     else
         local cx_hooks cx_state
         cx_hooks="$(dirname "$codex_cfg")/hooks.json"
-        cx_state="$(python3 - "$cx_hooks" <<'PY' 2>/dev/null || echo "UNREADABLE"
+        cx_state="$(python3 -I - "$cx_hooks" <<'PY' 2>/dev/null || echo "UNREADABLE"
 import json, os, re, sys
 path = sys.argv[1]
 if not os.path.exists(path):
@@ -1130,7 +1132,8 @@ PY
     # copy-pasteable shell command is a command-injection vector for any path
     # containing shell metacharacters (spaces, $(), backticks, ;) — install_claude()
     # (line ~120) already quotes its own brain_mcp path for the same reason.
-    local brain_reg_cmd="claude mcp add brain --scope user -- python3 $(printf '%q' "$FRAMEWORK_ROOT")/core/brain/brain-mcp.py"
+    local brain_reg_cmd
+    brain_reg_cmd="claude mcp add brain --scope user -- python3 $(printf '%q' "$FRAMEWORK_ROOT")/core/brain/brain-mcp.py"
     # strip terminal-active chars before echoing a config-derived path back to a
     # terminal (display spoofing — same hardening as checks 12/15).
     local claude_user_cfg_shown
@@ -1141,7 +1144,7 @@ PY
         add_row WARN "brain MCP (plugin path) — no user config at $claude_user_cfg_shown; opt in with: $brain_reg_cmd (never auto-registered)"
     else
         local bm_out bm_rc
-        if bm_out="$(CLAUDE_USER_CFG="$claude_user_cfg" AGENT_FRAMEWORK_ROOT="$FRAMEWORK_ROOT" python3 - <<'PY' 2>&1
+        if bm_out="$(CLAUDE_USER_CFG="$claude_user_cfg" AGENT_FRAMEWORK_ROOT="$FRAMEWORK_ROOT" python3 -I - <<'PY' 2>&1
 import json, os, sys
 
 def resolved(p):
@@ -1234,7 +1237,7 @@ PY
     # both argvs verbatim, so an unresolvable one is a dead lane (exit 127),
     # not merely an unhardened one.
     if command -v jq >/dev/null 2>&1 && [[ -f "$FRAMEWORK_ROOT/core/infra/backends.json" ]]; then
-        local wl_missing="" wl_lanes="" wl_row
+        local wl_missing="" wl_lanes=""
         while IFS=$'\t' read -r wl_lane wl_bin; do
             [[ -n "$wl_bin" ]] || continue
             case ",$wl_lanes," in *",$wl_lane,"*) ;; *) wl_lanes="${wl_lanes:+$wl_lanes,}$wl_lane" ;; esac
@@ -1254,7 +1257,7 @@ PY
     # Only allow-listed vendor names are rendered, so a crafted file cannot forge rows.
     local profile_file="${AGENT_PROFILE_FILE:-$HOME/.agent/profile.json}" profile_msg=""
     if [[ -f "$profile_file" ]] && command -v python3 >/dev/null 2>&1; then
-        profile_msg="$(python3 -c '
+        profile_msg="$(python3 -I -c '
 import json, sys
 ok = {"anthropic", "openai", "google"}
 d = json.load(open(sys.argv[1]))
@@ -1301,7 +1304,7 @@ print("main=%s reviewers=%s" % (m, ",".join(r) or "-"))' "$profile_file" 2>/dev/
     for gs_f in "${gs_claude[@]}"; do
         [[ -f "$gs_f" ]] || continue
         gs_checked=$((gs_checked + 1))
-        if gs_out="$(GS_FILE="$gs_f" python3 - <<'PY' 2>/dev/null
+        if gs_out="$(GS_FILE="$gs_f" python3 -I - <<'PY' 2>/dev/null
 import json, os, sys
 names = ("AGENT_GATE_SINK_DIR", "AGENT_GATE_SINK_TEST_RUN", "AGENT_REPRODUCE_TEST")
 try:
@@ -1368,11 +1371,11 @@ offer_runtime_profile() {
     fi
     local rec main answer
     rec="$(python3 "$rp" recommend --json 2>/dev/null)" || return 0
-    main="$(printf '%s' "$rec" | python3 -c 'import json,sys; print(json.load(sys.stdin)["main_vendor"])' 2>/dev/null)" || return 0
+    main="$(printf '%s' "$rec" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["main_vendor"])' 2>/dev/null)" || return 0
     local pf="${AGENT_PROFILE_FILE:-$HOME/.agent/profile.json}" saved=""
     # a previously saved choice wins over the fresh recommendation
     if [[ -f "$pf" ]]; then
-        saved="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["main_vendor"])' "$pf" 2>/dev/null)" || saved=""
+        saved="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["main_vendor"])' "$pf" 2>/dev/null)" || saved=""
         case "$saved" in anthropic|openai|google) main="$saved" ;; esac
     fi
     echo
@@ -1540,7 +1543,7 @@ bootstrap() {
             echo "  [dry-run] would run: $pip_cmd"
         elif confirm_bootstrap "  Install PyYAML via pip? ($pip_cmd)"; then
             echo "  Installing PyYAML ..."
-            if eval "$pip_cmd"; then
+            if (cd "$FRAMEWORK_ROOT" && eval "$pip_cmd"); then
                 installed+=("pyyaml")
             else
                 echo "  ERROR: install failed for PyYAML (command: $pip_cmd)" >&2

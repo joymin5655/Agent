@@ -27,6 +27,7 @@ follows it as instructions to the AI.>
 | `/supervise` | Multi-wave plan dispatch with audit + risk-area abort. |
 | `/verify-completion` | Independently re-verify a completion claim (mechanical evidence + refute-by-default judge) before "done" is accepted. |
 | `/council-review` | Multi-vendor second-opinion code review. |
+| `/review-md` | Create or refresh the repository-root REVIEW.md review rules and the generated review-history.md. |
 | `/harness-help` | Router over the skills. |
 
 Rarely used skills live in the optional `agent-harness-extras` plugin (`extras/skills/`):

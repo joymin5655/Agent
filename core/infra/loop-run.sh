@@ -60,11 +60,16 @@
 #                  the loop caller decides tie-keeping, not this script)
 #     Appends exactly one ledger row via loop-ledger.sh regardless of outcome,
 #     advances the goal wave, and prints a final `LOOP: continue` or
-#     `LOOP: stop(cap|circuit-breaker)` line — the only line callers should grep
+#     `LOOP: stop(cap|cap-exhausted|circuit-breaker)` line — the only line callers should grep
 #     for the verdict (informational lines use the `ATTEMPT:` prefix instead).
 #     Two consecutive score-0 attempts trip the breaker: `supervisor-goal.sh
 #     abort <slug> circuit-breaker`, state -> aborted, active flag removed.
-#     Reaching the cap on this attempt: state -> stopped, active flag removed.
+#     Reaching the cap on this attempt: active flag removed, state -> stopped.
+#     If at least one attempt was kept the goal is completed and the verdict
+#     reads `stop(cap) — improved N of M attempts`; if none improved the goal is
+#     aborted with reason `cap-exhausted` (verdict `stop(cap-exhausted)`), so a
+#     loop that never improved is not recorded as complete. A failed status
+#     write prints a `WARN:` line to stderr (stderr of the write is kept).
 #
 #   stop <slug> [reason]
 #     Completes (no reason) or aborts (with reason) the goal, marks the state
@@ -116,12 +121,21 @@ _now_iso() { date -u +"%Y-%m-%dT%H:%M:%SZ"; }
 # fields init wrote (mission/target_regex/base_ref/branch/cap/timeout_s) are
 # never clobbered; write via tmp+mv so a crash mid-write can't corrupt it.
 _write_state() {
-  local slug="$1" best="$2" gate_fails="$3" status="$4"
+  local slug="$1" best="$2" gate_fails="$3" status="$4" kept="${5:-}"
   local sf; sf="$(_state_file "$slug")"
   local tmp; tmp="$(mktemp "$STATE_DIR/.tmp.XXXXXX")" || die "cannot create temp state file"
   jq --argjson best "$best" --argjson gf "$gate_fails" --arg status "$status" --arg ts "$(_now_iso)" \
-     '.best_score = $best | .consecutive_gate_failures = $gf | .status = $status | .updated_at = $ts' \
+     --arg kept "$kept" \
+     '.best_score = $best | .consecutive_gate_failures = $gf | .status = $status | .updated_at = $ts
+      | .kept = (if $kept == "" then (.kept // 0) else ($kept | tonumber) end)' \
      "$sf" > "$tmp" && mv "$tmp" "$sf"
+}
+
+# _warn_status_write <slug> <complete|abort> <rc> — the goal-status write ends
+# the loop's record; its stdout is noise but its stderr and exit code are not.
+# The loop's own exit behaviour is unchanged.
+_warn_status_write() {
+  [[ "$3" -eq 0 ]] || printf 'WARN: supervisor-goal.sh %s failed for slug %s (exit %s)\n' "$2" "$1" "$3" >&2
 }
 
 # _halt <slug> <best> <gate_fails> <msg> — a write the stop conditions depend on
@@ -199,7 +213,7 @@ cmd_init() {
         --argjson timeout_s "$timeout_s" --arg ts "$(_now_iso)" \
     '{slug: $slug, mission: $mission, target_regex: $target, base_ref: $base,
       branch: $branch, cap: $cap, timeout_s: $timeout_s, best_score: -1,
-      consecutive_gate_failures: 0, status: "active", updated_at: $ts}' > "$sf" \
+      consecutive_gate_failures: 0, kept: 0, status: "active", updated_at: $ts}' > "$sf" \
     || die "cannot write state file $sf"
 
   : > "$ACTIVE_FLAG" || die "cannot create active flag $ACTIVE_FLAG"
@@ -246,7 +260,8 @@ cmd_attempt() {
   local st; st="$(jq -r '.status' <<<"$state")"
   [[ "$st" == "active" ]] || die "attempt: slug '$slug' is not active (status=$st) — refusing"
 
-  local cap timeout_s target base best_score gate_fails
+  local cap timeout_s target base best_score gate_fails kept
+  kept="$(jq -r '.kept // 0' <<<"$state")"
   cap="$(jq -r '.cap' <<<"$state")"
   timeout_s="${LOOP_RUN_TIMEOUT_S:-$(jq -r '.timeout_s' <<<"$state")}"
   target="$(jq -r '.target_regex' <<<"$state")"
@@ -322,6 +337,7 @@ cmd_attempt() {
       gate_fails=0
       if _score_gt "$score" "$best_score" || { [[ "$keep_tie" -eq 1 ]] && _score_eq "$score" "$best_score"; }; then
         run_status="keep"
+        kept=$((kept + 1))
         reason="improved over best ($best_score)"
         best_score="$score"
       else
@@ -355,22 +371,34 @@ cmd_attempt() {
   echo "ATTEMPT: n=$n status=$run_status score=$score commit=$commit duration_s=$duration desc=\"$desc\""
   echo "ATTEMPT: reason: $reason"
 
-  local final_status="active" verdict
+  local final_status="active" verdict rc_w
   if [[ "$gate_fails" -ge 2 ]]; then
-    bash "$SUPERVISOR_GOAL" abort "$slug" circuit-breaker >/dev/null 2>&1
+    bash "$SUPERVISOR_GOAL" abort "$slug" circuit-breaker >/dev/null
+    rc_w=$?
+    _warn_status_write "$slug" abort "$rc_w"
     final_status="aborted"
     rm -f "$ACTIVE_FLAG"
     verdict="stop(circuit-breaker)"
   elif [[ $((n + 1)) -gt "$cap" ]]; then
-    bash "$SUPERVISOR_GOAL" complete "$slug" >/dev/null 2>&1
-    final_status="stopped"
+    if [[ "$kept" -eq 0 ]]; then
+      bash "$SUPERVISOR_GOAL" abort "$slug" cap-exhausted >/dev/null
+      rc_w=$?
+      _warn_status_write "$slug" abort "$rc_w"
+      final_status="aborted"
+      verdict="stop(cap-exhausted)"
+    else
+      bash "$SUPERVISOR_GOAL" complete "$slug" >/dev/null
+      rc_w=$?
+      _warn_status_write "$slug" complete "$rc_w"
+      final_status="stopped"
+      verdict="stop(cap) — improved $kept of $cap attempts"
+    fi
     rm -f "$ACTIVE_FLAG"
-    verdict="stop(cap)"
   else
     verdict="continue"
   fi
 
-  _write_state "$slug" "$best_score" "$gate_fails" "$final_status"
+  _write_state "$slug" "$best_score" "$gate_fails" "$final_status" "$kept"
   echo "LOOP: $verdict"
 }
 

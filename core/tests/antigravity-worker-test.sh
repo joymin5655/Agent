@@ -49,6 +49,7 @@ cat > "$STUB_DIR/agy" <<STUB
 {
   printf 'GEMINI_API_KEY=%s\n' "\${GEMINI_API_KEY-<unset>}"
   printf 'AGENT_ANTIGRAVITY_WORKER=%s\n' "\${AGENT_ANTIGRAVITY_WORKER-<unset>}"
+  printf 'HOME=%s\n' "\$HOME"
   # The workspace deny plugin the worker must have written BEFORE agy starts.
   d=.agents/plugins/agent-worker-deny
   printf 'DENY_PLUGIN=%s\n' "\$([[ -f \$d/hooks.json && -f \$d/plugin.json && -x \$d/deny.sh ]] && echo present || echo absent)"
@@ -57,6 +58,8 @@ cat > "$STUB_DIR/agy" <<STUB
   printf 'DENY_CMD=%s\n' "\$(jq -r '.["agent-worker-deny"].PreToolUse[0].hooks[0].command' \$d/hooks.json 2>&1)"
   printf 'DENY_MATCHER=%s\n' "\$(jq -r '.["agent-worker-deny"].PreToolUse[0].matcher' \$d/hooks.json 2>&1)"
   printf 'DENY_PWD=%s\n' "\$PWD"
+  # The worker deletes its scratch dir on exit; keep a copy of the plugin for the hook cases.
+  if [[ -n "\${PLUG_SAVE:-}" ]]; then rm -rf "\$PLUG_SAVE"; cp -R \$d "\$PLUG_SAVE"; fi
 } >> "$ENVREC"
 case "\${AGY_STUB_MODE:-success}" in
   success)  printf '{"conversation_id":"c1","status":"SUCCESS","response":"ok"}\n' ;;
@@ -195,6 +198,23 @@ check "non-allowlisted-tier-token-exits-2" 2 $?
 echo '{ "model": "gemini-3.1-pro-low", "tiers": { "TOP": ["--model", "--dangerously-skip-permissions"] } }' > "$TMP/badmodel.json"
 printf 'x' | ANTIGRAVITY_TIERS_FILE="$TMP/badmodel.json" bash "$WORKER" --tier top >/dev/null 2>&1
 check "invalid-model-id-exits-2" 2 $?
+
+echo
+echo "=== (c2) model id shape: new gemini-<ver>-<name>-<effort> ids ==="
+for m in gemini-4-hydrogen-low gemini-4-hydrogen-medium gemini-4-hydrogen-high gemini-4-hydrogen-xhigh gemini-3.8-flash-medium; do
+  printf '{ "model": "%s", "tiers": { "MID": [] } }\n' "$m" > "$TMP/shape.json"
+  : > "$RECORD"
+  printf 'x' | ANTIGRAVITY_TIERS_FILE="$TMP/shape.json" bash "$WORKER" --tier mid >/dev/null 2>&1
+  check "model-shape-accepts-$m" 0 $?
+  grep -q -- "--model $m" "$RECORD"; check "model-shape-passes-$m-to-agy" 0 $?
+done
+for m in gemini-4-hydrogen-ultra Gemini-4-hydrogen-high 'gemini-4-hydrogen-high;rm' gemini--high 'gemini-4-hydrogen high' ''; do
+  jq -n --arg m "$m" '{model:$m, tiers:{MID:[]}}' > "$TMP/shape.json"
+  : > "$RECORD"
+  printf 'x' | ANTIGRAVITY_TIERS_FILE="$TMP/shape.json" bash "$WORKER" --tier mid >/dev/null 2>&1
+  check "model-shape-rejects-[$m]" 2 $?
+  [[ ! -s "$RECORD" ]]; check "model-shape-rejects-[$m]-agy-not-invoked" 0 $?
+done
 
 echo
 echo "=== (d) sandbox fail-closed when sandbox-exec absent ==="
@@ -386,7 +406,7 @@ printf '%s' "$err" | grep -q 'modelProvider'; check "absent-settings-file-warns"
 
 echo
 echo "=== (j) workspace deny plugin + apikey fail-closed ==="
-# Written before agy starts, in agy's cwd; static hook denies every exec/write tool.
+# Written before agy starts, in agy's cwd; the static hook denies every tool call in review mode.
 : > "$ENVREC"; : > "$RECORD"
 printf 'x' | HOME="$AH" USER=testuser ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --tier mid >/dev/null 2>&1
 check "deny-plugin-dispatch-exits-0" 0 $?
@@ -395,9 +415,7 @@ grep -q '^DENY_PRE={"decision":"deny","reason":"review worker: tools are disable
 grep -q '^DENY_STOP={"decision":"stop"}$' "$ENVREC"; check "deny-plugin-stop-stops" 0 $?
 dpwd="$(grep '^DENY_PWD=' "$ENVREC" | head -1 | cut -d= -f2-)"
 grep -qF "DENY_CMD=\"$dpwd/.agents/plugins/agent-worker-deny/deny.sh\" PreToolUse" "$ENVREC"; check "deny-plugin-hook-command-absolute" 0 $?
-for t in run_command send_command_input write_to_file replace_file_content multi_replace_file_content; do
-  grep -q "^DENY_MATCHER=.*\b$t\b" "$ENVREC"; check "deny-plugin-matcher-covers[$t]" 0 $?
-done
+check "deny-plugin-matcher-catches-every-tool" 'DENY_MATCHER=.*' "$(grep '^DENY_MATCHER=' "$ENVREC" | head -n 1)"
 # apikey: the key is exported only after the plugin exists (it is present when agy starts with the key).
 : > "$ENVREC"
 printf 'x' | HOME="$AH" USER=testuser ANTIGRAVITY_AUTH=apikey ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --tier mid >/dev/null 2>&1
@@ -489,18 +507,35 @@ check "watchdog-143-with-quota-line-unchanged" 143 "$(run_text "quota exceeded" 
 CW_REG="$TMP/cw-backends.json"
 cat > "$CW_REG" <<JSON
 { "version": 1,
-  "roles": { "probe": { "backend": "antigravity", "fallback": null } },
+  "roles": { "probe": { "backend": "antigravity", "fallback": null, "readonly": true } },
   "backends": { "antigravity": { "connection": "cli", "cmd": ["$WORKER", "--tier", "mid"], "timeout_s": 30 } } }
 JSON
+# Exercise the dispatcher with a test-only policy, as in call-worker-test.sh.
+# This probe has no provider account. Refuse any real CLI or other registry.
+CW_POLICY="$TMP/probe-policy"
+cat > "$CW_POLICY" <<'POLICY'
+#!/usr/bin/env bash
+set -eu
+dir="${0%/*}"
+[[ "$#" == 7 && "$1 $2 $3 $4 $5 $6" == "check --lane antigravity --role probe --hold" ]] || exit 75
+[[ "$AGENT_BACKENDS_FILE" == "$dir/cw-backends.json" && "$(command -v agy)" == "$dir/bin/agy" ]] || exit 75
+[[ "$AGY_STUB_MODE" != policy_denied ]] || exit 75
+printf '%s\n' "$AGY_STUB_MODE" >> "$dir/probe.calls"
+POLICY
+chmod 700 "$CW_POLICY"
 cw_status() {  # cw_status <stub-mode> -> prints "<dispatcher rc> <capture status>"
   local mode="$1" wd="$TMP/cw-workers-$1" rc
   rm -rf "$wd"
   printf 'x' | AGY_STUB_MODE="$mode" ANTIGRAVITY_TIERS_FILE="$TIERS" AGENT_BACKENDS_FILE="$CW_REG" \
-    AGENT_WORKERS_DIR="$wd" AGENT_LOGS_DIR="$TMP/cw-logs" AGENT_WORKER_YES=1 \
+    AGENT_WORKERS_DIR="$wd" AGENT_LOGS_DIR="$TMP/cw-logs" \
+    AGENT_WORKER_POLICY_CMD="$CW_POLICY" AGENT_WORKER_YES=0 \
     bash "$REPO_ROOT/core/infra/call-worker.sh" probe >/dev/null 2>&1
   rc=$?
   echo "$rc $(sed -n 's/^status: //p' "$wd"/*.md 2>/dev/null | head -n 1)"
 }
+: > "$RECORD"
+check "call-worker-policy-denied" "127 unavailable" "$(cw_status policy_denied)"
+check_true "call-worker-denied-never-started-agy" test ! -s "$RECORD"
 check "call-worker-quota-capture-rate-limited" "1 rate-limited" "$(cw_status quota_stderr)"
 check "call-worker-generic-failure-capture-failed" "1 failed" "$(cw_status fail1)"
 # agy's print timeout (section h) lands as `timeout`, an empty SUCCESS as failed;
@@ -508,6 +543,7 @@ check "call-worker-generic-failure-capture-failed" "1 failed" "$(cw_status fail1
 check "call-worker-print-timeout-capture-timeout" "124 timeout" "$(cw_status print_timeout)"
 check "call-worker-empty-response-capture-failed" "1 failed" "$(cw_status empty_response)"
 check "call-worker-success-capture-complete" "0 complete" "$(cw_status success)"
+check "call-worker-probe-policy-checked-each-case" 5 "$(grep -c . "$TMP/probe.calls")"
 
 echo
 echo "=== (f) no stray grok-worker reference in the antigravity adapter ==="
@@ -519,6 +555,406 @@ if grep -rq "grok-worker" "$REPO_ROOT/adapters/antigravity/" 2>/dev/null; then
 else
   echo "  ok   [no-grok-worker-reference]"
   PASS=$((PASS + 1))
+fi
+
+echo
+echo "=== (l) Argon model ids are refused before any model resolution ==="
+# Separately metered: refuse an Argon id anywhere in the tiers file, even in a tier this
+# call does not use. agy is never invoked (the stub record stays empty).
+argon_case() {  # argon_case <name> <tiers-json> <worker-args...>
+  local name="$1" json="$2"; shift 2
+  printf '%s\n' "$json" > "$TMP/argon.json"
+  : > "$RECORD"
+  local err rc
+  err="$(printf 'x' | ANTIGRAVITY_TIERS_FILE="$TMP/argon.json" bash "$WORKER" "$@" 2>&1 >/dev/null)"
+  rc=$?
+  check "$name-exits-2" 2 "$rc"
+  printf '%s' "$err" | grep -q 'Argon ids are not accepted'; check "$name-names-reason" 0 $?
+  check_true "$name-agy-not-invoked" test ! -s "$RECORD"
+}
+argon_case argon-in-model '{ "model": "gemini-4-argon-high", "tiers": { "MID": [], "TOP": [] } }' --tier mid
+argon_case argon-only-in-top '{ "model": "gemini-3.1-pro-low", "tiers": { "MID": [], "TOP": ["--model", "gemini-4-argon-high"] } }' --tier mid
+argon_case argon-mixed-case '{ "model": "Gemini-4-ARGON-high", "tiers": { "MID": [] } }' --tier mid
+argon_case argon-in-mid-tier-called-top '{ "model": "gemini-3.1-pro-low", "tiers": { "MID": ["--model", "gemini-4-argon-low"], "TOP": [] } }' --tier top
+# a tiers file of the wrong shape or with extra JSON refuses (fail closed) before any scan
+malformed_case() {  # malformed_case <name> <tiers-file-content> <worker-args...>
+  local name="$1" content="$2"; shift 2
+  printf '%s\n' "$content" > "$TMP/argon.json"
+  : > "$RECORD"
+  local err rc
+  err="$(printf 'x' | ANTIGRAVITY_TIERS_FILE="$TMP/argon.json" bash "$WORKER" "$@" 2>&1 >/dev/null)"
+  rc=$?
+  check "$name-exits-2" 2 "$rc"
+  printf '%s' "$err" | grep -q 'is malformed'; check "$name-names-tiers-file-problem" 0 $?
+  check_true "$name-agy-not-invoked" test ! -s "$RECORD"
+}
+malformed_case tiers-unused-non-array '{ "model": "gemini-3.1-pro-low", "tiers": { "BROKEN": 42, "MID": [], "TOP": ["--model", "gemini-4-argon-high"] } }' --tier mid
+malformed_case tiers-second-json-value '{ "model": "gemini-3.1-pro-low", "tiers": { "MID": [] } }
+{}' --tier mid
+malformed_case tiers-top-is-string-argon-model '{ "model": "gemini-4-argon-high", "tiers": { "TOP": "x" } }' --tier mid
+malformed_case tiers-model-is-number '{ "model": 7, "tiers": { "MID": [] } }' --tier mid
+malformed_case tiers-top-level-array '[{ "model": "gemini-3.1-pro-low" }]' --tier mid
+malformed_case tiers-array-with-non-string '{ "model": "gemini-3.1-pro-low", "tiers": { "MID": ["--effort", 5] } }' --tier mid
+malformed_case tiers-not-json 'not json' --tier mid
+# a raw NUL byte in the tiers file refuses as malformed (jq alone would stop reading at it)
+printf '{ "model": "gemini-3.1-pro-low", "tiers": { "MID": [] } }\000{"model":"gemini-4-argon-high"}' > "$TMP/argon.json"
+: > "$RECORD"
+err="$(printf 'x' | ANTIGRAVITY_TIERS_FILE="$TMP/argon.json" bash "$WORKER" --tier mid 2>&1 >/dev/null)"; rc=$?
+check "tiers-nul-byte-exits-2" 2 "$rc"
+printf '%s' "$err" | grep -q 'is malformed'; check "tiers-nul-byte-names-tiers-file-problem" 0 $?
+check_true "tiers-nul-byte-agy-not-invoked" test ! -s "$RECORD"
+# a --model=<id> form that parses is still an Argon refusal (the scan covers every string)
+argon_case argon-equals-form-in-unused-tier '{ "model": "gemini-3.1-pro-low", "tiers": { "MID": [], "TOP": ["--model=gemini-4-argon-high"] } }' --tier mid
+# control: a clean tiers file still dispatches
+: > "$RECORD"
+printf 'x' | ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --tier mid >/dev/null 2>&1
+check "no-argon-still-dispatches" 0 $?
+check_true "no-argon-agy-invoked" test -s "$RECORD"
+# control: a "comment" key may mention argon; only .model and .tiers are scanned
+printf '%s\n' '{ "comment": "never pin an argon id", "model": "gemini-3.1-pro-low", "tiers": { "MID": [], "TOP": ["--model", "gemini-3.1-pro-high"] } }' > "$TMP/argon.json"
+: > "$RECORD"
+printf 'x' | ANTIGRAVITY_TIERS_FILE="$TMP/argon.json" bash "$WORKER" --tier mid >/dev/null 2>&1
+check "comment-mentioning-argon-still-dispatches" 0 $?
+check_true "comment-mentioning-argon-agy-invoked" test -s "$RECORD"
+
+echo
+echo "=== (m) strict worker arguments ==="
+run_ok() {  # run_ok <name> <worker-args...>: the worker dispatches (agy invoked)
+  local name="$1"; shift
+  : > "$RECORD"
+  printf 'x' | ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" "$@" >/dev/null 2>&1
+  check "$name-exits-0" 0 $?
+  check_true "$name-agy-invoked" test -s "$RECORD"
+}
+run_refused() {  # run_refused <name> <worker-args...>: exit 2, agy never invoked
+  local name="$1"; shift
+  : > "$RECORD"
+  printf 'x' | ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" "$@" >/dev/null 2>&1
+  check "$name-exits-2" 2 $?
+  check_true "$name-agy-not-invoked" test ! -s "$RECORD"
+}
+run_ok args-tier-mid-web --tier mid --web
+run_ok args-web-tier-mid --web --tier mid
+run_ok args-web-alone --web
+grep -q -- '--model gemini-3.1-pro-low' "$RECORD"; check "args-web-alone-is-mid" 0 $?
+run_refused args-unknown-flag --foo
+run_refused args-tier-without-value --tier
+run_refused args-tier-twice --tier mid --tier top
+run_refused args-web-twice --web --web
+run_refused args-positional x
+run_refused args-positional-after-tier --tier mid x
+run_refused args-tier-bad-value --tier huge --web
+run_refused args-tier-then-flag-as-value --tier --web
+
+echo
+echo "=== (n) tool allowlist hook: review denies every tool, --web allows web search only ==="
+DENY_REV='{"decision":"deny","reason":"review worker: tools are disabled"}'
+DENY_WEB='{"decision":"deny","reason":"web worker: only web search is allowed"}'
+hook() {  # hook <plugin-dir> <event> <stdin-json>
+  printf '%s' "$3" | "$1/deny.sh" "$2" 2>/dev/null | tr -d '\n'
+}
+# review mode (default)
+rm -rf "$TMP/plug-rev"; : > "$ENVREC"
+printf 'x' | PLUG_SAVE="$TMP/plug-rev" ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --tier mid >/dev/null 2>&1
+check "review-hook-matcher-all" '.*' "$(jq -r '.["agent-worker-deny"].PreToolUse[0].matcher' "$TMP/plug-rev/hooks.json")"
+for body in '{"toolCall":{"name":"search_web","args":{"query":"x"}}}' '{"toolCall":{"name":"read_file","args":{"Path":"/etc/hosts"}}}' \
+            '{"toolCall":{"name":"run_command"}}' '{}'; do
+  check "review-hook-denies[$body]" "$DENY_REV" "$(hook "$TMP/plug-rev" PreToolUse "$body")"
+done
+check "review-hook-stop" '{"decision":"stop"}' "$(hook "$TMP/plug-rev" Stop '{}')"
+jq -e . "$TMP/plug-rev/plugin.json" >/dev/null 2>&1; check "review-plugin-json-valid" 0 $?
+# web mode
+rm -rf "$TMP/plug-web"; : > "$ENVREC"
+printf 'x' | PLUG_SAVE="$TMP/plug-web" ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --tier mid --web >/dev/null 2>&1
+check "web-hook-matcher-all" '.*' "$(jq -r '.["agent-worker-deny"].PreToolUse[0].matcher' "$TMP/plug-web/hooks.json")"
+check "web-hook-no-decision[search_web]" '{}' "$(hook "$TMP/plug-web" PreToolUse '{"toolCall":{"name":"search_web","args":{}}}')"
+# URL tools are off until measured: the hook cannot restrict their URL argument
+for n in read_url_content read_url read_file run_command write_to_file browser_subagent '' view_file search_web_extra 'search_web
+x'; do
+  body="$(jq -nc --arg n "$n" '{toolCall:{name:$n,args:{}}}')"
+  check "web-hook-denies[$n]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse "$body")"
+done
+check "web-hook-denies[no-toolCall]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse '{"conversationId":"c"}')"
+check "web-hook-denies[toolCall-not-object]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse '{"toolCall":"search_web"}')"
+check "web-hook-denies[name-not-string]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse '{"toolCall":{"name":["search_web"]}}')"
+check "web-hook-denies[invalid-json]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse 'not json')"
+check "web-hook-denies[empty-stdin]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse '')"
+check "web-hook-denies[args-name-spoof]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse '{"toolCall":{"name":"run_command","args":{"name":"search_web"}}}')"
+check "web-hook-stop" '{"decision":"stop"}' "$(hook "$TMP/plug-web" Stop '{}')"
+jq -e . "$TMP/plug-web/plugin.json" >/dev/null 2>&1; check "web-plugin-json-valid" 0 $?
+# stdin that is not exactly one object naming search_web denies (never a leading {})
+check "web-hook-denies[two-documents]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse '{"toolCall":{"name":"search_web"}}{"toolCall":{"name":"run_command"}}')"
+check "web-hook-denies[object-then-garbage]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse '{"toolCall":{"name":"search_web"}} garbage')"
+check "web-hook-denies[top-level-array]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse '[{"toolCall":{"name":"search_web"}}]')"
+check "web-hook-denies[top-level-string]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse '"search_web"')"
+check "web-hook-denies[top-level-null]" "$DENY_WEB" "$(hook "$TMP/plug-web" PreToolUse 'null')"
+# a raw NUL byte: jq alone would stop reading there and answer for the first document, so the
+# hook reads through tr (the hook() helper cannot carry a NUL in a shell variable)
+nul_hook() { "$@" | "$TMP/plug-web/deny.sh" PreToolUse 2>/dev/null | tr -d '\n'; }
+check "web-hook-denies[nul-then-second-document]" "$DENY_WEB" "$(nul_hook printf '{"toolCall":{"name":"search_web"}}\000{"toolCall":{"name":"run_command"}}')"
+check "web-hook-denies[nul-after-document]" "$DENY_WEB" "$(nul_hook printf '{"toolCall":{"name":"search_web"}}\000')"
+check "web-hook-no-decision[clean-search_web-control]" '{}' "$(nul_hook printf '{"toolCall":{"name":"search_web"}}')"
+# an invalid byte under a UTF-8 locale: macOS tr would stop there and pass on only the first
+# document, so the hook runs tr byte-wise (LC_ALL=C) and a failed tr still denies
+check "web-hook-denies[utf8-locale-invalid-byte-then-second-document]" "$DENY_WEB" "$(export LC_ALL=en_US.UTF-8; nul_hook printf '{"toolCall":{"name":"search_web"}}\377{"toolCall":{"name":"run_command"}}')"
+check "web-hook-no-decision[utf8-locale-clean-search_web-control]" '{}' "$(export LC_ALL=en_US.UTF-8; nul_hook printf '{"toolCall":{"name":"search_web"}}')"
+# the hook calls jq by an absolute path baked in at write time, and never answers "allow"
+jqline="$(grep -o "'/[^']*jq'" "$TMP/plug-web/deny.sh" | head -n 1)"
+[[ "$jqline" == "'$(command -v jq)'" ]]; check "web-hook-jq-absolute-path-baked-in" 0 $?
+grep -q '"allow"' "$TMP/plug-web/deny.sh"; check "web-hook-never-allows" 1 $?
+# jq failure -> deny: a hook copy whose baked jq path is dead denies even a search_web call
+sed "s#'$(command -v jq)'#'/nonexistent/jq'#" "$TMP/plug-web/deny.sh" > "$TMP/plug-web/deny-nojq.sh"; chmod +x "$TMP/plug-web/deny-nojq.sh"
+check "web-hook-denies[jq-failure]" "$DENY_WEB" "$(printf '%s' '{"toolCall":{"name":"search_web"}}' | "$TMP/plug-web/deny-nojq.sh" PreToolUse | tr -d '\n')"
+# web hook self-test: a jq that cannot run the hook expression (fake exits 3 on IN( ) refuses
+# --web before agy starts; review mode with the same jq is unaffected. Other calls use real jq.
+FAKEJQ="$TMP/fakejq"; mkdir -p "$FAKEJQ"
+cat > "$FAKEJQ/jq" <<FAKE
+#!/usr/bin/env bash
+for a in "\$@"; do case "\$a" in *'IN('*) exit 3 ;; esac; done
+exec "$(command -v jq)" "\$@"
+FAKE
+chmod +x "$FAKEJQ/jq"
+: > "$RECORD"
+err="$(printf 'x' | PATH="$FAKEJQ:$PATH" ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --web 2>&1 >/dev/null)"; rc=$?
+check "web-self-test-failure-exits-2" 2 "$rc"
+printf '%s' "$err" | grep -q 'web hook self-test failed'; check "web-self-test-failure-names-reason" 0 $?
+check_true "web-self-test-failure-agy-not-invoked" test ! -s "$RECORD"
+: > "$RECORD"
+printf 'x' | PATH="$FAKEJQ:$PATH" ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --tier mid >/dev/null 2>&1
+check "review-mode-unaffected-by-hook-jq-failure" 0 $?
+check_true "review-mode-unaffected-agy-invoked" test -s "$RECORD"
+# an unusable jq path (not an absolute path of safe characters) refuses --web before agy starts
+ODDBIN="$TMP/odd dir"; mkdir -p "$ODDBIN"; ln -sf "$(command -v jq)" "$ODDBIN/jq"
+: > "$RECORD"
+printf 'x' | PATH="$ODDBIN:$PATH" ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --web >/dev/null 2>&1
+check "web-unusable-jq-path-exits-2" 2 $?
+check_true "web-unusable-jq-path-agy-not-invoked" test ! -s "$RECORD"
+printf 'x' | PATH="$ODDBIN:$PATH" ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --tier mid >/dev/null 2>&1
+check "review-mode-ignores-jq-path-shape" 0 $?
+# web mode keeps the fail-closed plugin rule: plugin cannot be written -> exit 2, no agy
+: > "$RECORD"
+printf 'x' | PATH="$FAILBIN:$PATH" HOME="$AH" ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --web >/dev/null 2>&1
+check "web-plugin-write-failure-exits-2" 2 $?
+check_true "web-plugin-write-failure-no-agy-dispatch" test ! -s "$RECORD"
+
+echo
+echo "=== (r) account slots: AGENT_WORKER_ACCOUNT + the owner-written accounts file ==="
+# Every case here runs on a temp HOME (physical path: the sandbox matches real paths): nothing
+# reads or writes the real ~/.agent, ~/.gemini, ~/.agy-* or the keyring. The tiers file lives
+# under that HOME too, so a model that reaches agy proves the worker still reads it from the
+# real (here: temp) HOME while only the agy child gets HOME=<slot>.
+ACH="$(cd "$TMP" && pwd -P)/achome"
+ACC_FILE="$ACH/.agent/antigravity-accounts.json"
+acct_home() {  # acct_home — a fresh temp HOME with a tiers file and the two usual slot dirs
+  rm -rf "$ACH"; mkdir -p "$ACH/.agent" "$ACH/.agy-second"
+  cat > "$ACH/.agent/antigravity-tiers.json" <<'JSON'
+{ "model": "gemini-3.8-flash-medium", "tiers": { "MID": [], "TOP": [] } }
+JSON
+}
+acct_file() { printf '%s' "$1" > "$ACC_FILE"; chmod 600 "$ACC_FILE"; }
+ACC_OK='{"accounts":[{"name":"main"},{"name":"second","slot":"file"}]}'
+acct_run() {  # acct_run <name> [VAR=value...] -> worker exit code, with the agy records cleared
+  local n="$1"; shift
+  : > "$RECORD"; : > "$ENVREC"; : > "$SECREC"; rm -f "$PROFILE_REC"
+  printf 'x' | env HOME="$ACH" AGENT_WORKER_ACCOUNT="$n" PROFILE_REC="$PROFILE_REC" "$@" \
+    bash "$WORKER" --tier mid >/dev/null 2>"$TMP/acct.err"
+}
+acct_refused() {  # acct_refused <case> <want-rc> — agy never started, nothing recorded
+  check "$1-exits-$2" "$2" "$3"
+  check_true "$1-agy-not-invoked" test ! -s "$RECORD"
+}
+
+acct_home; acct_file "$ACC_OK"
+for bad in 'Bad-Name' '1abc' 'toolongname1234567' 'a b' '../x' 'UPPER' 'a.b'; do
+  acct_run "$bad"; rc=$?; acct_refused "bad-name[$bad]" 2 "$rc"
+done
+acct_run third; rc=$?; acct_refused "name-not-listed" 2 "$rc"
+grep -q "account 'third' is not listed" "$TMP/acct.err"; check "not-listed-reason-one-line" 0 $?
+
+acct_home; rm -f "$ACC_FILE"
+acct_run main; rc=$?; acct_refused "accounts-file-missing" 2 "$rc"
+acct_home; printf '%s' "$ACC_OK" > "$TMP/real-accounts.json"; chmod 600 "$TMP/real-accounts.json"
+ln -s "$TMP/real-accounts.json" "$ACC_FILE"
+acct_run main; rc=$?; acct_refused "accounts-file-symlink" 2 "$rc"
+acct_home; acct_file "$ACC_OK"; chmod 660 "$ACC_FILE"
+acct_run main; rc=$?; acct_refused "accounts-file-group-writable" 2 "$rc"
+acct_home; acct_file "$ACC_OK"; chmod 602 "$ACC_FILE"
+acct_run main; rc=$?; acct_refused "accounts-file-other-writable" 2 "$rc"
+acct_home; acct_file 'not json {'
+acct_run main; rc=$?; acct_refused "accounts-file-not-json" 2 "$rc"
+acct_home; acct_file '[{"name":"main"}]'
+acct_run main; rc=$?; acct_refused "accounts-file-not-an-object" 2 "$rc"
+acct_home; acct_file '{"accounts":[]}'
+acct_run main; rc=$?; acct_refused "accounts-empty" 2 "$rc"
+acct_home; acct_file '{"accounts":[{"name":"main"},{"name":"main","slot":"file"}]}'
+acct_run main; rc=$?; acct_refused "accounts-duplicate-names" 2 "$rc"
+acct_home; acct_file '{"accounts":[{"name":"a","slot":"file"},{"name":"b","slot":"file"},{"name":"c","slot":"file"},{"name":"d","slot":"file"},{"name":"e","slot":"file"}]}'
+acct_run a; rc=$?; acct_refused "accounts-five-entries" 2 "$rc"
+acct_home; acct_file '{"accounts":[{"name":"main"},{"name":"other"}]}'
+acct_run main; rc=$?; acct_refused "accounts-two-default-slots" 2 "$rc"
+acct_home; acct_file '{"accounts":[{"name":"main","slot":"x"}]}'
+acct_run main; rc=$?; acct_refused "accounts-slot-x" 2 "$rc"
+acct_home; acct_file '{"accounts":[{"name":"main","slot":null}]}'
+acct_run main; rc=$?; acct_refused "accounts-slot-null" 2 "$rc"
+acct_home; acct_file '{"accounts":[{"name":"Main"}]}'
+acct_run main; rc=$?; acct_refused "accounts-entry-bad-name" 2 "$rc"
+# a FIFO in place of the file must be refused, not block the worker
+acct_home; mkfifo "$ACC_FILE"
+acct_run main; rc=$?; acct_refused "accounts-file-fifo" 2 "$rc"
+
+echo
+echo "--- default slot: exactly as with no account (real HOME for agy) ---"
+acct_home; acct_file "$ACC_OK"; mkdir "$ACH/.agy-other"
+acct_run main; rc=$?
+check "default-slot-exits-0" 0 "$rc"
+check_true "default-slot-agy-home-is-real-home" grep -qx "HOME=$ACH" "$ENVREC"
+check_true "default-slot-model-from-real-home-tiers" grep -q -- '--model gemini-3.8-flash-medium' "$RECORD"
+grep -qF '(deny process-exec' "$PROFILE_REC"; check "default-slot-profile-no-exec-deny" 1 $?
+grep -qF "(subpath \"$ACH/.gemini\")" "$PROFILE_REC"; check "default-slot-profile-writes-real-gemini" 0 $?
+grep -qF "(deny file-read* (subpath \"$ACH/.agy-other\") (subpath \"$ACH/.agy-second\"))" "$PROFILE_REC"; check "default-slot-profile-denies-every-agy-dir" 0 $?
+
+echo
+echo "--- no account: only the new read deny is added ---"
+acct_run "" ; rc=$?
+check "no-account-exits-0" 0 "$rc"
+check_true "no-account-agy-home-is-real-home" grep -qx "HOME=$ACH" "$ENVREC"
+grep -qF "(deny file-read* (subpath \"$ACH/.agy-other\") (subpath \"$ACH/.agy-second\"))" "$PROFILE_REC"; check "no-account-profile-denies-every-agy-dir" 0 $?
+grep -qF '(deny process-exec' "$PROFILE_REC"; check "no-account-profile-no-exec-deny" 1 $?
+# no ~/.agy-* dir at all: no literal glob pattern and no empty rule is left behind
+acct_home; rmdir "$ACH/.agy-second"
+acct_run ""; rc=$?
+check "no-agy-dirs-exits-0" 0 "$rc"
+grep -qF '.agy-' "$PROFILE_REC"; check "no-agy-dirs-profile-has-no-agy-rule" 1 $?
+grep -qF '(deny file-read*)' "$PROFILE_REC"; check "no-agy-dirs-profile-has-no-empty-rule" 1 $?
+
+echo
+echo "--- file slot: HOME for agy only, keyring tool and the default token are off limits ---"
+acct_home; acct_file "$ACC_OK"; mkdir "$ACH/.agy-other"
+mkdir -p "$ACH/.agy-second/.gemini" "$ACH/.agy-second/.antigravity"
+acct_run second; rc=$?
+check "file-slot-exits-0" 0 "$rc"
+check_true "file-slot-agy-home-is-the-slot" grep -qx "HOME=$ACH/.agy-second" "$ENVREC"
+check_true "file-slot-model-from-real-home-tiers" grep -q -- '--model gemini-3.8-flash-medium' "$RECORD"
+check_true "file-slot-profile-denies-security-exec" grep -qF '(deny process-exec (literal "/usr/bin/security"))' "$PROFILE_REC"
+check_true "file-slot-profile-writes-slot-gemini" grep -qF "(subpath \"$ACH/.agy-second/.gemini\")" "$PROFILE_REC"
+check_true "file-slot-profile-writes-slot-antigravity" grep -qF "(subpath \"$ACH/.agy-second/.antigravity\")" "$PROFILE_REC"
+grep -qF "(subpath \"$ACH/.gemini\")" "$PROFILE_REC"; check "file-slot-profile-real-gemini-not-writable" 1 $?
+check_true "file-slot-profile-carves-out-slot-hooks" grep -qF "(literal \"$ACH/.agy-second/.gemini/config/hooks.json\")" "$PROFILE_REC"
+check_true "file-slot-profile-carves-out-slot-plugins" grep -qF "(subpath \"$ACH/.agy-second/.gemini/config/plugins\")" "$PROFILE_REC"
+check_true "file-slot-profile-carves-out-slot-settings" grep -qF "(literal \"$ACH/.agy-second/.gemini/settings.json\")" "$PROFILE_REC"
+check_true "file-slot-profile-denies-default-token" grep -qF "(deny file-read* (literal \"$ACH/.gemini/antigravity-cli/antigravity-oauth-token\"))" "$PROFILE_REC"
+check_true "file-slot-profile-denies-other-agy-dir" grep -qF "(deny file-read* (subpath \"$ACH/.agy-other\"))" "$PROFILE_REC"
+grep -qF "(subpath \"$ACH/.agy-second\")" "$PROFILE_REC"; check "file-slot-profile-does-not-deny-own-slot" 1 $?
+check_true "file-slot-profile-keeps-secret-dir-denies-on-real-home" grep -qF "(subpath \"$ACH/.ssh\")" "$PROFILE_REC"
+check_true "file-slot-no-keychain-call" test ! -s "$SECREC"
+# the slot dir may start without .gemini / .antigravity
+acct_home; acct_file "$ACC_OK"
+acct_run second; rc=$?
+check "file-slot-bare-dir-exits-0" 0 "$rc"
+# a symlinked other dir is denied under both names
+acct_home; acct_file "$ACC_OK"; mkdir "$TMP/elsewhere"; ln -s "$TMP/elsewhere" "$ACH/.agy-link"
+acct_run second; rc=$?
+check "file-slot-symlinked-other-dir-exits-0" 0 "$rc"
+check_true "file-slot-symlinked-other-dir-link-denied" grep -qF "(subpath \"$ACH/.agy-link\")" "$PROFILE_REC"
+check_true "file-slot-symlinked-other-dir-target-denied" grep -qF "(subpath \"$(cd "$TMP/elsewhere" && pwd -P)\")" "$PROFILE_REC"
+# a link that resolves to the file slot itself is not denied (it would lock the run out)
+acct_home; acct_file "$ACC_OK"; ln -s "$ACH/.agy-second" "$ACH/.agy-alias"
+acct_run second; rc=$?
+check "file-slot-alias-of-own-slot-exits-0" 0 "$rc"
+grep -qF '.agy-alias' "$PROFILE_REC"; check "file-slot-alias-of-own-slot-not-denied" 1 $?
+
+echo
+echo "--- file slot: refusals (agy never started) ---"
+acct_home; acct_file "$ACC_OK"; rmdir "$ACH/.agy-second"
+acct_run second; rc=$?; acct_refused "file-slot-dir-missing" 2 "$rc"
+acct_home; acct_file "$ACC_OK"; rmdir "$ACH/.agy-second"; mkdir "$TMP/slot-target"; ln -s "$TMP/slot-target" "$ACH/.agy-second"
+acct_run second; rc=$?; acct_refused "file-slot-dir-symlink" 2 "$rc"
+acct_home; acct_file "$ACC_OK"; mkdir "$TMP/gem-target"; ln -s "$TMP/gem-target" "$ACH/.agy-second/.gemini"
+acct_run second; rc=$?; acct_refused "file-slot-gemini-symlink" 2 "$rc"
+acct_home; acct_file "$ACC_OK"; : > "$ACH/.agy-second/.antigravity"
+acct_run second; rc=$?; acct_refused "file-slot-antigravity-not-a-dir" 2 "$rc"
+acct_home; acct_file "$ACC_OK"
+acct_run second ANTIGRAVITY_AUTH=apikey USER=testuser; rc=$?; acct_refused "file-slot-with-apikey" 2 "$rc"
+check_true "file-slot-with-apikey-no-keychain-call" test ! -s "$SECREC"
+# apikey with the DEFAULT slot keeps working: the refusal is for file slots only
+acct_home; acct_file "$ACC_OK"
+acct_run main ANTIGRAVITY_AUTH=apikey USER=testuser; rc=$?
+check "default-slot-with-apikey-exits-0" 0 "$rc"
+
+echo
+echo "--- file slot needs sandbox-exec ---"
+NOSB2="$TMP/nosb2"; mkdir -p "$NOSB2"; cp "$STUB_DIR/agy" "$NOSB2/agy"
+for tool in jq mktemp cat tr rm dirname env bash mkdir chmod; do
+  src="$(command -v "$tool")" && ln -sf "$src" "$NOSB2/$tool"
+done
+printf '#!/bin/sh\nexec %s "$@"\n' "$(command -v python3)" > "$NOSB2/python3"; chmod +x "$NOSB2/python3"
+acct_home; acct_file "$ACC_OK"
+acct_run second PATH="$NOSB2" ANTIGRAVITY_WORKER_ALLOW_UNSANDBOXED=1; rc=$?
+acct_refused "file-slot-without-sandbox-exec-opt-out" 7 "$rc"
+acct_run second PATH="$NOSB2"; rc=$?
+acct_refused "file-slot-without-sandbox-exec" 7 "$rc"
+# the default slot keeps the opt-out
+acct_run main PATH="$NOSB2" ANTIGRAVITY_WORKER_ALLOW_UNSANDBOXED=1; rc=$?
+check "default-slot-opt-out-still-allowed" 0 "$rc"
+
+echo
+echo "--- every path in the profile is checked for scheme metacharacters (exit 8) ---"
+acct_home; acct_file "$ACC_OK"; mkdir "$ACH/.agy-q\"x"
+acct_run second; rc=$?; acct_refused "other-agy-dir-with-quote" 8 "$rc"
+acct_run ""; rc=$?; acct_refused "other-agy-dir-with-quote-no-account" 8 "$rc"
+acct_home; acct_file "$ACC_OK"; mkdir "$ACH/.agy-a(b"
+acct_run ""; rc=$?; acct_refused "other-agy-dir-with-paren" 8 "$rc"
+acct_home; acct_file "$ACC_OK"; mkdir "$ACH/.agy-a"$'\n'"b"
+acct_run ""; rc=$?; acct_refused "other-agy-dir-with-newline" 8 "$rc"
+acct_home; acct_file "$ACC_OK"; mkdir "$TMP/we\\ird"; ln -s "$TMP/we\\ird" "$ACH/.agy-link"
+acct_run ""; rc=$?; acct_refused "other-agy-dir-realpath-with-backslash" 8 "$rc"
+# a real path that ends in a newline must reach the control-character check unstripped
+mkdir "$TMP/nl-dir"$'\n'
+acct_home; acct_file "$ACC_OK"; ln -s "$TMP/nl-dir"$'\n' "$ACH/.agy-x"
+acct_run ""; rc=$?; acct_refused "other-agy-dir-realpath-ends-in-newline" 8 "$rc"
+acct_home; acct_file "$ACC_OK"; : > "$TMP/nl-token"$'\n'
+mkdir -p "$ACH/.gemini/antigravity-cli"
+ln -s "$TMP/nl-token"$'\n' "$ACH/.gemini/antigravity-cli/antigravity-oauth-token"
+acct_run second; rc=$?; acct_refused "default-token-realpath-ends-in-newline" 8 "$rc"
+printf 'x' | HOME=$'/tmp/x\ny' ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --tier mid >/dev/null 2>&1
+check "control-char-home-refuses-8" 8 $?
+
+echo
+echo "--- real sandbox: the file slot's rules hold (skipped where sandbox-exec cannot run) ---"
+acct_home; acct_file "$ACC_OK"; mkdir "$ACH/.agy-other"
+mkdir -p "$ACH/.agy-second/.gemini" "$ACH/.gemini/antigravity-cli"
+printf 'OTHER-LOGIN\n' > "$ACH/.agy-other/login"
+printf 'DEFAULT-TOKEN\n' > "$ACH/.gemini/antigravity-cli/antigravity-oauth-token"
+printf 'SLOT-LOGIN\n' > "$ACH/.agy-second/.gemini/login"
+acct_run second; rc=$?
+if [[ $rc -ne 0 || ! -s "$PROFILE_REC" ]]; then
+  echo "  FAIL [file-slot-profile-captured] rc=$rc"; FAIL=$((FAIL+1))
+elif ! /usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true >/dev/null 2>&1; then
+  echo "  ok   [file-slot-enforcement-skipped] sandbox-exec cannot run in this environment"; PASS=$((PASS+1))
+else
+  sbx() { /usr/bin/sandbox-exec -p "$(cat "$PROFILE_REC")" "$@" >/dev/null 2>&1; }
+  # shellcheck disable=SC2016  # the $1 is expanded by the inner sh, not here
+  sbw() { sbx /bin/sh -c 'printf PLANTED > "$1"' sh "$1"; }
+  sbx /bin/cat "$ACH/.agy-second/.gemini/login";                       check "sandbox-file-slot-reads-own-login" 0 $?
+  sbx /bin/cat "$ACH/.agy-other/login";                                check "sandbox-file-slot-cannot-read-other-agy-dir" 1 $?
+  sbx /bin/cat "$ACH/.gemini/antigravity-cli/antigravity-oauth-token"; check "sandbox-file-slot-cannot-read-default-token" 1 $?
+  sbw "$ACH/.agy-second/.gemini/new-login";                            check "sandbox-file-slot-writes-own-login" 0 $?
+  sbw "$ACH/.gemini/planted";                                          check "sandbox-file-slot-cannot-write-real-gemini" 1 $?
+  sbw "$ACH/.agy-second/.gemini/settings.json";                        check "sandbox-file-slot-cannot-write-slot-settings" 1 $?
+  if [[ -x /usr/bin/security ]]; then
+    sbx /usr/bin/security help;                                        check "sandbox-file-slot-cannot-run-security" 71 $?
+  fi
+  # the default slot's own run may read the default token and runs /usr/bin/security (no exec deny)
+  acct_run main; rc=$?
+  sbx /bin/cat "$ACH/.gemini/antigravity-cli/antigravity-oauth-token"; check "sandbox-default-slot-reads-default-token" 0 $?
+  # an empty slot (no .gemini yet): the run may create its state dir there, never the real one
+  acct_home; acct_file "$ACC_OK"; rm -rf "$ACH/.gemini"
+  acct_run second; rc=$?
+  # shellcheck disable=SC2016  # the $1 is expanded by the inner sh, not here
+  sbx /bin/sh -c 'mkdir -p "$1/.gemini" && printf x > "$1/.gemini/new"' sh "$ACH/.agy-second"
+  check "sandbox-empty-slot-creates-own-state-dir" 0 $?
+  mkdir -p "$ACH/.gemini"
+  sbw "$ACH/.gemini/x";                                                check "sandbox-empty-slot-cannot-write-real-gemini" 1 $?
 fi
 
 echo

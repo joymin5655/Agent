@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """parse_findings.py — pull one critique JSON out of a worker capture and vet it.
 
-usage: parse_findings.py CAPTURE --draft DRAFT [--label A]
-stdout: {"ok", "error", "verdict", "findings", "dropped": {"total", "reasons"}}
+usage: parse_findings.py CAPTURE --draft DRAFT [--label A] [--rubric writing|design]
+stdout: {"ok", "error", "verdict", "paraphrase", "findings", "dropped": {"total", "reasons"}}
 exit:   0 parsed and valid shape | 1 no usable JSON (ok=false)
 
+--rubric picks the category set: writing (default) fact|logic|reader|fluency|request|format, design
+terms|overdesign|contradiction|claims|readiness. `paraphrase` (a critic's own summary of the
+document, design prompt only) is kept trimmed to 1,000 characters, "" when absent.
 Checks: a JSON object with verdict + findings; each finding has the six fields in range
 (one malformed finding is dropped as invalid_format, the rest survive). `changes_fact`
 absent means true. A quote must be 8-300 chars on one line (quote_too_short / quote_too_long /
@@ -15,6 +18,8 @@ When several JSON objects appear (a CLI may echo the prompt's example), the LAST
 (valid = verdict ok|revise with a findings list). Only the last MAX_SCAN characters are read
 and bare objects are tried newest first, at most MAX_TRIES of them, so a long or hostile
 capture costs bounded time.
+A Gemini (agy) reply envelope ({"status", "response": "<text>", ...}) is not a critique itself:
+the critique is looked for inside its `response` string (one level only, its own MAX_TRIES budget).
 """
 import argparse
 import json
@@ -22,6 +27,8 @@ import re
 import sys
 
 CATS = {"fact", "logic", "reader", "fluency", "request", "format"}
+DESIGN_CATS = {"terms", "overdesign", "contradiction", "claims", "readiness"}
+PARAPHRASE_MAX = 1000
 SEVS = ["critical", "major", "minor"]
 LIMIT = 12
 MAX_SCAN = 400_000  # characters from the end of the capture: the answer comes last
@@ -44,37 +51,58 @@ def valid(v):
 
 def pick(text):
     """The valid critique that starts last: fenced blocks, then bare objects from the end back."""
-    text = text[-MAX_SCAN:]
-    best = None
-    for n, m in enumerate(re.finditer(r"```(?:json|JSON)?\s*\n(.*?)```", text, re.S)):
-        if n >= MAX_TRIES:
-            break
-        try:
-            v = json.loads(m.group(1))
-        except ValueError:
-            continue
-        if valid(v):
-            best = (m.start(), v)
-    dec, end = json.JSONDecoder(), len(text)
-    for _ in range(MAX_TRIES):
-        i = text.rfind("{", 0, end)
-        if i < 0 or (best is not None and i < best[0]):
-            break
-        end = i
-        try:
-            v, _ = dec.raw_decode(text, i)
-        except ValueError:
-            continue
-        if valid(v):
-            best = (i, v)
-            break
+    # decode attempts per depth and kind; every envelope's inner search shares the depth-1 budget
+    budget = {(d, k): MAX_TRIES for d in (0, 1) for k in ("fence", "bare")}
+
+    def find(text, depth):
+        text = text[-MAX_SCAN:]
+        best = None
+
+        def cand(v):
+            if valid(v):
+                return v
+            if depth == 0 and isinstance(v, dict):
+                r = v.get("response")
+                if isinstance(r, str) and r.strip():  # agy reply envelope: unwrap one level
+                    inner = find(r, 1)
+                    return inner[1] if inner else None
+            return None
+
+        for m in re.finditer(r"```(?:json|JSON)?\s*\n(.*?)```", text, re.S):
+            if budget[depth, "fence"] <= 0:
+                break
+            budget[depth, "fence"] -= 1
+            try:
+                v = cand(json.loads(m.group(1)))
+            except ValueError:
+                continue
+            if v is not None:
+                best = (m.start(), v)
+        dec, end = json.JSONDecoder(), len(text)
+        while budget[depth, "bare"] > 0:
+            i = text.rfind("{", 0, end)
+            if i < 0 or (best is not None and i < best[0]):
+                break
+            end = i
+            budget[depth, "bare"] -= 1
+            try:
+                v, _ = dec.raw_decode(text, i)
+            except ValueError:
+                continue
+            v = cand(v)
+            if v is not None:
+                best = (i, v)
+                break
+        return best
+
+    best = find(text, 0)
     return best[1] if best else None
 
 
 QUOTE_MIN, QUOTE_MAX = 8, 300
 
 
-def vet(f):
+def vet(f, cats=CATS):
     """Return (finding, None) or (None, reason). Never raises on a malformed value."""
     if not isinstance(f, dict):
         return None, "invalid_format"
@@ -84,7 +112,7 @@ def vet(f):
     s = f.get("suggestion", "")
     cf = f.get("changes_fact", True)  # absent = unknown: treat as changing a fact (no apply without a source)
     cat, sev = f.get("category"), f.get("severity")
-    if (not isinstance(cat, str) or cat not in CATS or not isinstance(sev, str) or sev not in SEVS
+    if (not isinstance(cat, str) or cat not in cats or not isinstance(sev, str) or sev not in SEVS
             or not isinstance(s, str) or not isinstance(cf, bool)):
         return None, "invalid_format"
     q = q.strip()
@@ -103,14 +131,15 @@ def main():
     ap.add_argument("capture")
     ap.add_argument("--draft", required=True)
     ap.add_argument("--label", default="")
+    ap.add_argument("--rubric", choices=["writing", "design"], default="writing")
     a = ap.parse_args()
     reasons = {}
 
     def drop(why, n=1):
         reasons[why] = reasons.get(why, 0) + n
 
-    def emit(ok, error, verdict="", findings=()):
-        print(json.dumps({"ok": ok, "error": error, "verdict": verdict, "findings": list(findings),
+    def emit(ok, error, verdict="", findings=(), paraphrase=""):
+        print(json.dumps({"ok": ok, "error": error, "verdict": verdict, "paraphrase": paraphrase, "findings": list(findings),
                           "dropped": {"total": sum(reasons.values()), "reasons": reasons}},
                          ensure_ascii=False))
         return 0 if ok else 1
@@ -127,9 +156,12 @@ def main():
     if verdict not in ("ok", "revise"):
         return emit(False, "verdict is not ok|revise")
 
+    para = obj.get("paraphrase")
+    para = para.strip()[:PARAPHRASE_MAX].strip() if isinstance(para, str) else ""
+    cats = DESIGN_CATS if a.rubric == "design" else CATS
     kept = {}
     for f in obj["findings"]:
-        v, why = vet(f)
+        v, why = vet(f, cats)
         if v is None:
             drop(why)
         elif norm(v["quote"]) not in draft:
@@ -151,7 +183,7 @@ def main():
         out = out[:LIMIT]
     for n, f in enumerate(out, 1):
         f["id"] = f"{a.label}{n}"
-    return emit(True, "", verdict, out)
+    return emit(True, "", verdict, out, para)
 
 
 if __name__ == "__main__":

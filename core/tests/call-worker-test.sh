@@ -56,6 +56,11 @@
 #                    and rows are owner-only (umask 077), the worker keeps the caller's umask;
 #                    an existing workers dir / reviews.jsonl is chmod-ed to 700 / 600
 #   fallback-why  <- a capture names the reason of the backend it describes, not the primary's
+#   account       <- (section 14) a backend with "account_slots": true is asked `check ... --accounts`;
+#                    the policy's JSON "account" (absent/null = none; anything but a name of the
+#                    ^[a-z][a-z0-9]{0,15}$ shape = exit 3) reaches only that candidate's preflight
+#                    and worker as AGENT_WORKER_ACCOUNT; an inherited one never does; a policy that
+#                    rejects --accounts fails closed with a hint
 #   shipped       <- the same, end to end, against the SHIPPED core/infra/backends.json
 #
 # Registry is pinned via AGENT_BACKENDS_FILE and output via AGENT_WORKERS_DIR
@@ -289,7 +294,9 @@ cat > "$REG2" <<'JSON'
     "review":  { "backend": "codex", "tier": "TOP", "fallback": "gemini" },
     "build":   { "backend": "codex", "tier": "MID", "fallback": null,
                  "args_extra": ["--sandbox", "workspace-write"] },
-    "lowfan":  { "backend": "codex", "tier": "LOW", "fallback": null }
+    "lowfan":  { "backend": "codex", "tier": "LOW", "fallback": null },
+    "websearch": { "backend": "gem", "tier": "MID", "fallback": null, "readonly": true,
+                   "args_extra": ["--web"] }
   },
   "backends": {
     "codex":  { "vendor": "openai", "connection": "cli", "enabled": true,
@@ -298,7 +305,11 @@ cat > "$REG2" <<'JSON'
                                "TOP": ["--profile", "deep"] },
                 "timeout_s": 30 },
     "gemini": { "vendor": "google", "connection": "cli", "enabled": true,
-                "cmd": ["gemini", "-p", ""], "tier_args": {}, "timeout_s": 30 }
+                "cmd": ["gemini", "-p", ""], "tier_args": {}, "timeout_s": 30 },
+    "gem":    { "vendor": "google", "connection": "cli", "enabled": true,
+                "cmd": ["antigravity-worker"],
+                "tier_args": { "MID": ["--tier", "mid"], "TOP": ["--tier", "top"] },
+                "timeout_s": 30 }
   }
 }
 JSON
@@ -312,6 +323,13 @@ cat >/dev/null
 echo "CODEX-STUB-REPLY"
 EOF
 chmod +x "$ARGV_DIR/codex"
+cat > "$ARGV_DIR/antigravity-worker" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$@" > "$MARKERS/gem.argv"
+cat >/dev/null
+echo "GEM-STUB-REPLY"
+EOF
+chmod +x "$ARGV_DIR/antigravity-worker"
 
 run_v2() {  # run_v2 <stub-dir> <role> [extra-env...]
     local stub_dir="$1" role="$2"; shift 2
@@ -338,6 +356,14 @@ if [[ $rc -eq 0 ]] \
     ok "v2 args_extra — MID (empty tier_args) + role args_extra appended"
 else
     bad "v2 args_extra" "rc=$rc argv=[$(tr '\n' ' ' < "$MARKERS/codex.argv" 2>/dev/null)]"
+fi
+
+out="$(run_v2 "$ARGV_DIR" websearch 2>"$WORK/err7w")"; rc=$?
+if [[ $rc -eq 0 ]] \
+   && [[ "$(tr '\n' ' ' < "$MARKERS/gem.argv")" == "--tier mid --web " ]]; then
+    ok "v2 args_extra — a gemini role composes antigravity-worker --tier mid --web"
+else
+    bad "v2 gemini --web argv" "rc=$rc argv=[$(tr '\n' ' ' < "$MARKERS/gem.argv" 2>/dev/null)]"
 fi
 
 out="$(run_v2 "$ARGV_DIR" lowfan 2>"$WORK/err7c")"; rc=$?
@@ -902,7 +928,8 @@ make_rec_stub() {  # make_rec_stub <dir> <name> <reply>
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$MARKERS/$name.calls"
 printf '%s\n' "\${AGENT_LANE:-<unset>}" >> "$MARKERS/$name.lane"
-cat >/dev/null
+printf '%s\n' "\$@" > "$MARKERS/$name.argvlines"
+cat > "$MARKERS/$name.stdin"
 echo "$reply"
 exit "\${REC_STUB_EXIT:-0}"
 EOF
@@ -983,7 +1010,9 @@ EOF
     chmod +x "$POLICY"
 }
 
-xai_reset() { rm -rf "$WORK/wx" "$MARKERS"/*.calls "$MARKERS"/*.lane "$MARKERS/policy.ppid"; }
+xai_reset() { rm -rf "$WORK/wx" "$MARKERS"/*.calls "$MARKERS"/*.lane "$MARKERS"/*.argvlines "$MARKERS"/*.stdin "$MARKERS/policy.ppid"; }
+PRE="$(sed -n "s/^readonly CODEX_READONLY_PREAMBLE='\(.*\)'\$/\1/p" "$DISPATCHER")"
+[[ -n "$PRE" ]] || { echo "FATAL: preamble not found in $DISPATCHER" >&2; exit 1; }
 cwx() {  # cwx <registry|-> <role> [VAR=value...] — one dispatch; "-" = the shipped registry
     local reg="$1" role="$2"; shift 2
     local regenv=(AGENT_BACKENDS_FILE="$reg")
@@ -1409,13 +1438,14 @@ cwx "$REG7" solo AGENT_WORKER_YES=1; rc=$?
 # 13g. readonly roles: --sandbox read-only on codex, ahead of args_extra; clashes are config errors
 xai_reset
 cwx "$REG7" rev AGENT_WORKER_YES=1 AGENT_AUTHOR_VENDOR=anthropic >/dev/null
-[[ "$(lastcall codex)" == "exec --profile deep --sandbox read-only" ]] \
-    && ok "readonly — codex argv is cmd + tier args + '--sandbox read-only'" \
+[[ "$(lastcall codex)" == "exec --profile deep --sandbox read-only --skip-git-repo-check" ]] \
+    && ok "readonly — codex argv is cmd + tier args + sandbox + skip-git-repo-check (no positional prompt)" \
     || bad "readonly argv" "got=[$(lastcall codex)]"
 xai_reset
 cwx "$REG7" ro-extra AGENT_WORKER_YES=1 >/dev/null
 [[ "$(lastcall codex)" == "exec --profile deep --sandbox read-only --skip-git-repo-check" ]] \
-    && ok "readonly — the sandbox flag sits ahead of the role's args_extra" \
+    && [[ "$(grep -c -x -e '--skip-git-repo-check' "$MARKERS/codex.argvlines")" == 1 ]] \
+    && ok "readonly — the sandbox flag sits ahead of the role's args_extra; its own skip flag is not doubled" \
     || bad "readonly order" "got=[$(lastcall codex)]"
 xai_reset
 cwx "$REG7" solo AGENT_WORKER_YES=1 >/dev/null
@@ -1439,6 +1469,106 @@ for n in 1 2 3 4 5 6 7 8 9; do
     fi
 done
 
+# 13g2. the preamble leads stdin (preamble line, blank line, original prompt); never in argv; never on
+#       non-readonly, gemini, fallback; a retry carries it once; prompt_bytes is the original size
+xai_reset
+rm -rf "$WORK/wx-logs"
+cwx "$REG7" ro-extra AGENT_WORKER_YES=1 AGENT_LOGS_DIR="$WORK/wx-logs" >/dev/null
+if ! grep -q -F -e "$PRE" "$MARKERS/codex.argvlines" \
+   && [[ "$(tail -n 1 "$MARKERS/codex.argvlines")" == "--skip-git-repo-check" ]] \
+   && [[ "$(sed -n 1p "$MARKERS/codex.stdin")" == "$PRE" ]] \
+   && [[ -z "$(sed -n 2p "$MARKERS/codex.stdin")" ]] \
+   && [[ "$(sed -n 3p "$MARKERS/codex.stdin")" == "sample prompt" ]] \
+   && [[ "$(grep -c -F -e "$PRE" "$MARKERS/codex.stdin")" == 1 ]] \
+   && [[ "$(wc -l < "$MARKERS/codex.stdin" | tr -d ' ')" == 3 ]]; then
+    ok "readonly codex — no preamble in argv; stdin = preamble line, blank line, then the caller's prompt"
+else
+    bad "preamble placement" "last=[$(tail -n 1 "$MARKERS/codex.argvlines")] stdin=[$(cat "$MARKERS/codex.stdin")]"
+fi
+if tail -n 1 "$WORK/wx-logs/council-lanes.jsonl" 2>/dev/null | jq -e '.prompt_bytes == 14' >/dev/null 2>&1; then
+    ok "readonly codex — recorded prompt_bytes is the original prompt size"
+else
+    bad "prompt_bytes" "row=$(tail -n 1 "$WORK/wx-logs/council-lanes.jsonl" 2>/dev/null)"
+fi
+xai_reset
+cwx "$REG7" solo AGENT_WORKER_YES=1 >/dev/null
+if [[ "$(lastcall codex)" == "exec --profile deep" ]] && ! grep -q -F -e "$PRE" "$MARKERS/codex.argvlines" "$MARKERS/codex.stdin" \
+   && [[ "$(cat "$MARKERS/codex.stdin")" == "sample prompt" ]]; then
+    ok "non-readonly codex role (implementer-style) — no skip flag, no preamble in argv or stdin"
+else
+    bad "non-readonly codex" "got=[$(lastcall codex)]"
+fi
+xai_reset
+cwx "$REG7" ro-gem AGENT_WORKER_YES=1 >/dev/null
+if ! grep -q -F -e "$PRE" "$MARKERS/gemini.argvlines" "$MARKERS/gemini.stdin" \
+   && [[ "$(cat "$MARKERS/gemini.stdin")" == "sample prompt" ]]; then
+    ok "readonly gemini role — no preamble in argv or stdin"
+else
+    bad "gemini preamble" "argv=[$(tr '\n' ' ' < "$MARKERS/gemini.argvlines")]"
+fi
+xai_reset
+cwx "$REG7" rev AGENT_WORKER_YES=1 REC_STUB_EXIT=1 >/dev/null; rc=$?
+# codex fails (stub exits 1 for every CLI), so the claude fallback runs too
+if [[ "$(ncalls codex)" -ge 1 && "$(ncalls claude)" -ge 1 ]] \
+   && ! grep -q -F -e "$PRE" "$MARKERS/claude.argvlines" "$MARKERS/claude.stdin" \
+   && ! grep -q -e '--sandbox' -e '--skip-git-repo-check' "$MARKERS/claude.argvlines" \
+   && [[ "$(cat "$MARKERS/claude.stdin")" == "sample prompt" ]]; then
+    ok "fallback claude — no preamble, no codex flags, stdin is the caller's prompt"
+else
+    bad "fallback claude" "codex=$(ncalls codex) claude=$(ncalls claude) argv=[$(tr '\n' ' ' < "$MARKERS/claude.argvlines" 2>/dev/null)]"
+fi
+# self-heal retry on a read-only codex lane: each attempt's stdin carries the preamble exactly once
+HEALRO="$WORK/bin-heal-ro"
+mkdir -p "$HEALRO"
+cat > "$HEALRO/codex" <<EOF
+#!/usr/bin/env bash
+n=\$(cat "$MARKERS/heal-ro.n" 2>/dev/null || echo 0); n=\$((n+1)); echo "\$n" > "$MARKERS/heal-ro.n"
+cat > "$MARKERS/heal-ro.stdin.\$n"
+if [[ " \$* " == *" -m gpt-6.1-sol "* ]]; then echo "HEALED-REPLY"; exit 0; fi
+echo "model: gpt-5.6-sol"
+cat "$HEALRO/codex.err"
+exit 1
+EOF
+printf '%s\n' "$CODEX_400" > "$HEALRO/codex.err"
+chmod +x "$HEALRO/codex"
+xai_reset; rm -f "$MARKERS"/heal-ro.*
+XAI_PATH="$HEALRO" cwx "$REG7" rev AGENT_WORKER_YES=1 CODEX_HOME="$HEAL_HOME"; rc=$?
+if [[ $rc -eq 0 && "$(cat "$MARKERS/heal-ro.n" 2>/dev/null)" == 2 ]] \
+   && [[ "$(grep -c -F -e "$PRE" "$MARKERS/heal-ro.stdin.1")" == 1 && "$(grep -c -F -e "$PRE" "$MARKERS/heal-ro.stdin.2")" == 1 ]] \
+   && cmp -s "$MARKERS/heal-ro.stdin.1" "$MARKERS/heal-ro.stdin.2"; then
+    ok "self-heal retry on a read-only codex lane — stdin carries the preamble exactly once per attempt"
+else
+    bad "retry preamble" "rc=$rc n=$(cat "$MARKERS/heal-ro.n" 2>/dev/null) err=$(head -n 2 "$WORK/wx.err")"
+fi
+
+# 13g3. the skip flag is never doubled: a backend whose tier_args, or whose cmd, already carries it
+REG8="$WORK/backends-skip.json"
+cat > "$REG8" <<'JSON'
+{
+  "version": 2,
+  "roles": {
+    "ro-tier": { "backend": "codex-tier", "tier": "TOP", "fallback": null, "readonly": true },
+    "ro-cmd":  { "backend": "codex-cmd",  "tier": "TOP", "fallback": null, "readonly": true }
+  },
+  "backends": {
+    "codex-tier": { "vendor": "openai", "connection": "cli", "enabled": true, "cmd": ["codex", "exec"],
+                    "tier_args": { "TOP": ["--skip-git-repo-check", "--profile", "deep"] }, "timeout_s": 30 },
+    "codex-cmd":  { "vendor": "openai", "connection": "cli", "enabled": true, "cmd": ["codex", "exec", "--skip-git-repo-check"],
+                    "tier_args": { "TOP": ["--profile", "deep"] }, "timeout_s": 30 }
+  }
+}
+JSON
+for r in ro-tier ro-cmd; do
+    xai_reset
+    cwx "$REG8" "$r" AGENT_WORKER_YES=1 >/dev/null; rc=$?
+    if [[ $rc -eq 0 && "$(grep -c -x -e '--skip-git-repo-check' "$MARKERS/codex.argvlines")" == 1 ]] \
+       && grep -q -x -e '--sandbox' "$MARKERS/codex.argvlines"; then
+        ok "skip flag already in the backend ($r) — recorded argv holds it exactly once"
+    else
+        bad "skip flag doubled [$r]" "rc=$rc argv=[$(tr '\n' ' ' < "$MARKERS/codex.argvlines" 2>/dev/null)]"
+    fi
+done
+
 # 13h. AGENT_LANE: the worker and its preflight see the role, whatever the caller exported
 xai_reset
 cwx "$REG7" pfrole AGENT_WORKER_YES=1 AGENT_LANE=caller-set; rc=$?
@@ -1454,7 +1584,7 @@ xai_reset
 cwx - cross-review AGENT_WORKER_YES=1 AGENT_AUTHOR_VENDOR=anthropic; rc=$?
 cap="$(newest_cap)"
 if [[ $rc -eq 0 && "$(ncalls claude)" == 0 && "$(sed -n 1p "$MARKERS/codex.calls")" == "login status" \
-      && "$(lastcall codex)" == "exec --profile deep --sandbox read-only" ]] \
+      && "$(lastcall codex)" == "exec --profile deep --sandbox read-only --skip-git-repo-check" ]] \
    && grep -q "^backend: codex$" "$cap" \
    && row_is '.role == "cross-review" and .vendor == "openai" and .author_vendor == "anthropic"'; then
     ok "shipped cross-review, author anthropic — codex (read-only sandbox) reviews, claude untouched"
@@ -1485,12 +1615,12 @@ else
 fi
 xai_reset
 cwx - second-opinion-review AGENT_WORKER_YES=1; rc=$?
-[[ $rc -eq 0 && "$(lastcall codex)" == "exec --profile deep --sandbox read-only" ]] \
+[[ $rc -eq 0 && "$(lastcall codex)" == "exec --profile deep --sandbox read-only --skip-git-repo-check" ]] \
     && ok "shipped second-opinion-review — read-only sandbox" || bad "shipped second-opinion-review" "rc=$rc got=[$(lastcall codex)]"
 xai_reset
 cwx - implementer AGENT_WORKER_YES=1; rc=$?
-if [[ $rc -eq 0 && "$(lastcall codex)" == "exec --sandbox workspace-write" ]] && ! grep -q -- '--ask-for-approval' "$MARKERS/codex.calls"; then
-    ok "shipped implementer — 'exec --sandbox workspace-write', no --ask-for-approval (codex 0.161 rejects it)"
+if [[ $rc -eq 0 && "$(lastcall codex)" == "exec --profile mid --sandbox workspace-write" ]] && ! grep -q -- '--ask-for-approval' "$MARKERS/codex.calls"; then
+    ok "shipped implementer — 'exec --profile mid --sandbox workspace-write', no --ask-for-approval (codex 0.161 rejects it)"
 else
     bad "shipped implementer" "rc=$rc got=[$(lastcall codex)]"
 fi
@@ -1507,13 +1637,468 @@ xai_reset; make_policy 75 '{"reason":"weekly cap reached"}'
 cwx - cross-review AGENT_WORKER_POLICY_CMD="$POLICY" AGENT_AUTHOR_VENDOR=anthropic; rc=$?
 cap="$(newest_cap)"
 if [[ $rc -eq 127 && "$(ncalls codex)" == 0 && "$(ncalls claude)" == 0 && "$(ncalls policy)" == 1 ]] \
-   && grep -q '^check --lane openai --role cross-review --hold [0-9]*$' "$MARKERS/policy.calls" \
+   && grep -q '^check --lane openai --role cross-review --hold [0-9]* --accounts --tier TOP$' "$MARKERS/policy.calls" \
    && grep -q "^status: unavailable$" "$cap" \
    && grep -q "^fallback_reason: primary 'codex' unavailable (capped: weekly cap reached)$" "$cap"; then
-    ok "shipped cross-review, author anthropic, codex capped — claude is the author's own: exit 127, single-company review"
+    ok "shipped cross-review, author anthropic, codex capped — claude is the author's own: exit 127, single-company review (the shipped codex backend has account slots, so the policy is asked with --accounts and the role's --tier)"
 else
     bad "shipped cross-review/anthropic/capped" "rc=$rc policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)] cap=$(head -n 9 "$cap" 2>/dev/null | tr '\n' '|')"
 fi
+
+# --- 14. account slots: the policy picks an account, call-worker hands it to one candidate --
+#
+# A backend with "account_slots": true is asked `check ... --accounts`; the policy's JSON stdout
+# may name an account, which reaches ONLY that candidate's preflight and worker as
+# AGENT_WORKER_ACCOUNT. A caller's own AGENT_WORKER_ACCOUNT never reaches either. Stubs only: the
+# worker stubs record the variable in $MARKERS/<name>.acct, the preflight stub in pf.acct.
+
+ACC_BIN="$WORK/bin-acc"
+mkdir -p "$ACC_BIN"
+for b in agy-a agy-b plain-cli; do
+    cat > "$ACC_BIN/$b" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$MARKERS/$b.calls"
+printf '%s\n' "\${AGENT_WORKER_ACCOUNT-<unset>}" >> "$MARKERS/$b.acct"
+cat >/dev/null
+echo "$b-reply"
+case "$b" in agy-a) exit "\${ACC_A_EXIT:-0}" ;; esac
+EOF
+    chmod +x "$ACC_BIN/$b"
+done
+cat > "$ACC_BIN/pf-acc" <<EOF
+#!/usr/bin/env bash
+printf '%s %s\n' "\${AGENT_PREFLIGHT_LANE:-<none>}" "\${AGENT_WORKER_ACCOUNT-<unset>}" >> "$MARKERS/pf.acct"
+exit 0
+EOF
+chmod +x "$ACC_BIN/pf-acc"
+
+REG8="$WORK/backends-acc.json"
+cat > "$REG8" <<'JSON'
+{
+  "version": 2,
+  "roles": {
+    "acc":   { "backend": "agya",   "tier": "TOP", "fallback": null },
+    "plain": { "backend": "plainb", "tier": "TOP", "fallback": null },
+    "notier": { "backend": "agya", "fallback": null },
+    "midr":  { "backend": "agya", "tier": "MID", "fallback": null },
+    "two":   { "backend": "agya",   "tier": "TOP", "fallback": "agyb" }
+  },
+  "backends": {
+    "agya":   { "vendor": "google", "connection": "cli", "enabled": true, "cmd": ["agy-a"],
+                "tier_args": { "TOP": [], "MID": [] }, "preflight": ["pf-acc"], "account_slots": true, "timeout_s": 30 },
+    "agyb":   { "vendor": "openai", "connection": "cli", "enabled": true, "cmd": ["agy-b"],
+                "tier_args": { "TOP": [] }, "preflight": ["pf-acc"], "account_slots": true, "timeout_s": 30 },
+    "plainb": { "vendor": "google", "connection": "cli", "enabled": true, "cmd": ["plain-cli"],
+                "tier_args": { "TOP": [] }, "preflight": ["pf-acc"], "timeout_s": 30 }
+  }
+}
+JSON
+
+POLICY_ACC="$WORK/policy-acc"
+cat > "$POLICY_ACC" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$MARKERS/policy.calls"
+if [[ -n "\${POLICY_REJECT_ACCOUNTS:-}" ]]; then
+    case " \$* " in *" --accounts "*) echo "unknown option --accounts"; exit 2 ;; esac
+fi
+# \$3 is the lane (check --lane <lane> ...): a per-lane canned answer
+[[ -f "$WORK/acct-pre.\$3" ]] && cat "$WORK/acct-pre.\$3" >&2
+[[ -f "$WORK/acct-answer.\$3" ]] && cat "$WORK/acct-answer.\$3"
+[[ -f "$WORK/acct-post.\$3" ]] && cat "$WORK/acct-post.\$3" >&2
+exit "\${POLICY_EXIT:-0}"
+EOF
+chmod +x "$POLICY_ACC"
+
+acc_reset() { xai_reset; rm -f "$MARKERS"/*.acct "$WORK"/acct-answer.* "$WORK"/acct-pre.* "$WORK"/acct-post.*; }
+acc_answer() { printf '%s' "$2" > "$WORK/acct-answer.$1"; }   # acc_answer <lane> <stdout-text>
+acct_of() { tr '\n' ',' < "$MARKERS/$1.acct" 2>/dev/null; }      # acct_of <stub> -> "second," / "<unset>,"
+acc_cwx() { XAI_PATH="$ACC_BIN" cwx "$REG8" "$@"; }
+
+# 14a. an account_slots backend is asked with --accounts; the named account reaches its preflight
+# and its worker, and the capture header names it
+acc_reset; acc_answer google '{"account":"second"}'
+acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+cap="$(newest_cap)"
+if [[ $rc -eq 0 && "$(acct_of agy-a)" == "second," ]] \
+   && grep -q '^check --lane google --role acc --hold [0-9]* --accounts --tier TOP$' "$MARKERS/policy.calls" \
+   && [[ "$(cat "$MARKERS/pf.acct")" == "agya second" ]] \
+   && grep -q "^account: second$" "$cap"; then
+    ok "account — policy asked with --accounts; worker and preflight both see AGENT_WORKER_ACCOUNT=second; header names it"
+else
+    bad "account passed" "rc=$rc worker=[$(acct_of agy-a)] pf=[$(cat "$MARKERS/pf.acct" 2>/dev/null)] policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)]"
+fi
+
+# 14b. the same answer for a backend WITHOUT account_slots: argv unchanged, no account
+acc_reset; acc_answer google '{"account":"second"}'
+acc_cwx plain AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+cap="$(newest_cap)"
+if [[ $rc -eq 0 && "$(acct_of plain-cli)" == "<unset>," ]] \
+   && grep -q '^check --lane google --role plain --hold [0-9]*$' "$MARKERS/policy.calls" \
+   && [[ "$(cat "$MARKERS/pf.acct")" == "plainb <unset>" ]] \
+   && ! grep -q '^account:' "$cap"; then
+    ok "account — a backend without account_slots: no --accounts, the answer is ignored, worker and preflight see no account"
+else
+    bad "no account_slots" "rc=$rc worker=[$(acct_of plain-cli)] policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)]"
+fi
+
+# 14b2. --tier <ROLE_TIER> is sent only together with --accounts: MID and TOP roles carry their
+# tier, a tierless role is asked with --accounts alone, a backend without account_slots gets neither
+for r in midr:MID acc:TOP; do
+    acc_reset; acc_answer google '{"account":"second"}'
+    acc_cwx "${r%%:*}" AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+    if [[ $rc -eq 0 ]] && grep -q "^check --lane google --role ${r%%:*} --hold [0-9]* --accounts --tier ${r##*:}\$" "$MARKERS/policy.calls"; then
+        ok "account — role tier ${r##*:}: policy asked with --accounts --tier ${r##*:}"
+    else
+        bad "tier ${r##*:}" "rc=$rc policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)]"
+    fi
+done
+acc_reset; acc_answer google '{"account":"second"}'
+acc_cwx notier AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+if [[ $rc -eq 0 ]] && grep -q '^check --lane google --role notier --hold [0-9]* --accounts$' "$MARKERS/policy.calls" \
+   && ! grep -q -- '--tier' "$MARKERS/policy.calls"; then
+    ok "account — tierless role: --accounts without --tier"
+else
+    bad "tierless role" "rc=$rc policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)]"
+fi
+acc_reset; acc_answer google '{"account":"second"}'
+acc_cwx plain AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+if [[ $rc -eq 0 ]] && ! grep -q -- '--tier\|--accounts' "$MARKERS/policy.calls"; then
+    ok "account — no account_slots: --tier is never sent without --accounts"
+else
+    bad "tier without accounts" "rc=$rc policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)]"
+fi
+
+# 14b3. the shipped google review lanes: review-google (routine external review) is MID so the
+# policy's MID account order applies; third-opinion-review (the council's voting lane) stays TOP
+SHIP_GEM_BIN="$WORK/bin-ship-gem"
+mkdir -p "$SHIP_GEM_BIN"
+cat > "$SHIP_GEM_BIN/antigravity-worker" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$MARKERS/shipgem.calls"
+printf '%s\n' "\${AGENT_WORKER_ACCOUNT-<unset>}" >> "$MARKERS/shipgem.acct"
+cat >/dev/null
+echo "SHIPGEM-REPLY"
+EOF
+printf '#!/usr/bin/env bash\nexit 0\n' > "$SHIP_GEM_BIN/antigravity-preflight"
+chmod +x "$SHIP_GEM_BIN/antigravity-worker" "$SHIP_GEM_BIN/antigravity-preflight"
+for r in review-google:MID:mid third-opinion-review:TOP:top; do
+    IFS=: read -r role tier flag <<< "$r"
+    acc_reset; acc_answer google '{"account":"second"}'
+    XAI_PATH="$SHIP_GEM_BIN" cwx - "$role" AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+    if [[ $rc -eq 0 ]] \
+       && grep -q "^check --lane google --role $role --hold [0-9]* --accounts --tier $tier\$" "$MARKERS/policy.calls" \
+       && [[ "$(lastcall shipgem)" == "--tier $flag" && "$(acct_of shipgem)" == "second," ]]; then
+        ok "shipped $role — policy asked with --accounts --tier $tier, worker runs --tier $flag on the picked account"
+    else
+        bad "shipped $role tier" "rc=$rc policy=[$(cat "$MARKERS/policy.calls" 2>/dev/null)] worker=[$(lastcall shipgem)] acct=[$(acct_of shipgem)]"
+    fi
+done
+
+# 14c. a policy answer that is not an account name fails closed (exit 3), the worker never runs
+for ans in '{"account":"Bad-Name"}' '{"account":5}' '{"account":false}' '{"account":""}' \
+           '{"account":"second\n"}' '{"account":"toolongname1234567"}' '{"account":["second"]}' \
+           '{"account":"0abc"}' '{"account":"second"}{"account":"third"}'; do
+    acc_reset; acc_answer google "$ans"
+    acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+    if [[ $rc -eq 3 && "$(ncalls agy-a)" == 0 && ! -s "$MARKERS/pf.acct" && -z "$(ls "$WORK/wx" 2>/dev/null)" ]] \
+       && grep -q "not a valid account name" "$WORK/wx.err" && [[ "$(wc -l < "$WORK/wx.err" | tr -d ' ')" == 1 ]]; then
+        ok "account — bad policy answer $ans: exit 3, one-line message, nothing ran"
+    else
+        bad "bad account answer $ans" "rc=$rc agy-a=$(ncalls agy-a) err=$(head -n 3 "$WORK/wx.err")"
+    fi
+done
+acc_reset; acc_answer google '{"account":"x\u0007y"}'
+acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+if [[ $rc -eq 3 && "$(ncalls agy-a)" == 0 ]] && ! grep -q "$(printf '\007')" "$WORK/wx.err"; then
+    ok "account — a control character in a bad answer is stripped from the message"
+else
+    bad "bad account control char" "rc=$rc"
+fi
+
+# 14c2. stdout must parse as ONE whole JSON stream; a partial parse never picks an account
+for ans in '{"account":"second"} garbage' '{"account":"second"' '{"account":"second"} {"account":"third"}'; do
+    acc_reset; acc_answer google "$ans"
+    acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+    if [[ $rc -eq 3 && "$(ncalls agy-a)" == 0 ]]; then
+        ok "account — partial or multiple stdout documents [$ans]: exit 3, worker not run"
+    else
+        bad "partial parse [$ans]" "rc=$rc agy-a=$(ncalls agy-a)"
+    fi
+done
+acc_reset; printf '{"account":"second"}\000{"account":"third"}' > "$WORK/acct-answer.google"
+acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+if [[ $rc -eq 3 && "$(ncalls agy-a)" == 0 ]]; then
+    ok "account — a NUL byte between two documents: exit 3, worker not run"
+else
+    bad "nul between documents" "rc=$rc agy-a=$(ncalls agy-a)"
+fi
+# a stderr warning, before or after the JSON, neither hides nor changes the account
+for where in pre post; do
+    acc_reset; acc_answer google '{"account":"second"}'
+    printf 'warning: something odd\n' > "$WORK/acct-$where.google"
+    acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+    if [[ $rc -eq 0 && "$(acct_of agy-a)" == "second," && "$(cat "$MARKERS/pf.acct")" == "agya second" ]]; then
+        ok "account — a stderr warning ($where) leaves the account on stdout intact"
+    else
+        bad "stderr warning $where" "rc=$rc worker=[$(acct_of agy-a)]"
+    fi
+done
+# stderr never names an account: JSON on stderr alone is ignored
+acc_reset; printf '{"account":"second"}\n' > "$WORK/acct-post.google"
+acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+if [[ $rc -eq 0 && "$(acct_of agy-a)" == "<unset>," ]]; then
+    ok "account — an account printed on stderr only is ignored"
+else
+    bad "stderr account ignored" "rc=$rc worker=[$(acct_of agy-a)]"
+fi
+# the reason: a JSON "reason" on stdout, else stdout's first line, else stderr's first line
+acc_reset; printf 'reason: quota window used up\n' > "$WORK/acct-post.google"
+acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC" POLICY_EXIT=75; rc=$?
+cap="$(newest_cap)"
+if [[ $rc -eq 127 ]] && grep -qxF 'unavailable_reason: capped: quota window used up' "$cap"; then
+    ok "reason — an empty stdout falls back to the first stderr line"
+else
+    bad "reason from stderr" "rc=$rc cap=$(head -n 9 "$cap" 2>/dev/null | tr '\n' '|')"
+fi
+acc_reset; acc_answer google '{"reason":"weekly cap reached"}'
+printf 'warning: something odd\n' > "$WORK/acct-pre.google"
+acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC" POLICY_EXIT=75; rc=$?
+cap="$(newest_cap)"
+if [[ $rc -eq 127 ]] && grep -qxF 'unavailable_reason: capped: weekly cap reached' "$cap"; then
+    ok "reason — a JSON reason on stdout wins over a stderr line"
+else
+    bad "reason stdout over stderr" "rc=$rc cap=$(head -n 9 "$cap" 2>/dev/null | tr '\n' '|')"
+fi
+
+# 14d. no account in the answer (absent, null, other JSON, not JSON, empty) = the default slot
+for ans in '' '{"account":null}' '{"reason":"fine"}' 'all good' '["x"]'; do
+    acc_reset; acc_answer google "$ans"
+    acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC"; rc=$?
+    if [[ $rc -eq 0 && "$(acct_of agy-a)" == "<unset>," && "$(cat "$MARKERS/pf.acct")" == "agya <unset>" ]]; then
+        ok "account — policy answer [$ans] names no account: worker and preflight see none"
+    else
+        bad "no account in answer [$ans]" "rc=$rc worker=[$(acct_of agy-a)]"
+    fi
+done
+
+# 14e. an inherited AGENT_WORKER_ACCOUNT never reaches the worker or the preflight, with or
+# without account_slots and with or without a policy
+for case_ in "acc:agy-a:policy" "plain:plain-cli:policy" "acc:agy-a:yes" "plain:plain-cli:yes"; do
+    role="${case_%%:*}"; rest="${case_#*:}"; stub="${rest%%:*}"; mode="${rest#*:}"
+    acc_reset
+    if [[ "$mode" == policy ]]; then
+        acc_cwx "$role" AGENT_WORKER_POLICY_CMD="$POLICY_ACC" AGENT_WORKER_ACCOUNT=leak; rc=$?
+    else
+        acc_cwx "$role" AGENT_WORKER_YES=1 AGENT_WORKER_ACCOUNT=leak; rc=$?
+    fi
+    if [[ $rc -eq 0 && "$(acct_of "$stub")" == "<unset>," ]] && ! grep -q 'leak' "$MARKERS/pf.acct"; then
+        ok "account — inherited AGENT_WORKER_ACCOUNT removed ($role, $mode)"
+    else
+        bad "inherited account $role/$mode" "rc=$rc worker=[$(acct_of "$stub")] pf=[$(cat "$MARKERS/pf.acct" 2>/dev/null)]"
+    fi
+done
+# ... and a policy answer replaces it rather than adding to it
+acc_reset; acc_answer google '{"account":"second"}'
+acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC" AGENT_WORKER_ACCOUNT=leak; rc=$?
+if [[ $rc -eq 0 && "$(acct_of agy-a)" == "second," && "$(cat "$MARKERS/pf.acct")" == "agya second" ]]; then
+    ok "account — the policy's account wins over an inherited one"
+else
+    bad "policy account over inherited" "rc=$rc worker=[$(acct_of agy-a)]"
+fi
+
+# 14f. per candidate: the first candidate's account does not leak to the fallback ...
+acc_reset; acc_answer google '{"account":"second"}'
+acc_cwx two AGENT_WORKER_POLICY_CMD="$POLICY_ACC" ACC_A_EXIT=7; rc=$?
+cap="$(newest_cap)"
+if [[ $rc -eq 0 && "$(acct_of agy-a)" == "second," && "$(acct_of agy-b)" == "<unset>," ]] \
+   && [[ "$(cat "$MARKERS/pf.acct")" == "$(printf 'agya second\nagyb <unset>')" ]] \
+   && grep -q "^backend: agyb$" "$cap" && ! grep -q '^account:' "$cap" \
+   && [[ "$(grep -c -- '--accounts --tier TOP$' "$MARKERS/policy.calls")" == 2 ]]; then
+    ok "account — two candidates: the first's account does not leak to the fallback (both asked with --accounts)"
+else
+    bad "account leak to fallback" "rc=$rc a=[$(acct_of agy-a)] b=[$(acct_of agy-b)] pf=[$(tr '\n' '|' < "$MARKERS/pf.acct")]"
+fi
+# ... and the fallback's own account is its own
+acc_reset; acc_answer openai '{"account":"third"}'
+acc_cwx two AGENT_WORKER_POLICY_CMD="$POLICY_ACC" ACC_A_EXIT=7; rc=$?
+cap="$(newest_cap)"
+if [[ $rc -eq 0 && "$(acct_of agy-a)" == "<unset>," && "$(acct_of agy-b)" == "third," ]] \
+   && grep -q "^account: third$" "$cap"; then
+    ok "account — the fallback gets the account the policy picked for it, the first candidate none"
+else
+    bad "fallback own account" "rc=$rc a=[$(acct_of agy-a)] b=[$(acct_of agy-b)]"
+fi
+# ... and a capped first candidate leaves nothing behind for the fallback
+acc_reset; acc_answer google '{"account":"second"}'
+cat > "$WORK/policy-cap" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$MARKERS/policy.calls"
+if [[ "\$3" == google ]]; then echo '{"account":"second","reason":"capped here"}'; exit 75; fi
+exit 0
+EOF
+chmod +x "$WORK/policy-cap"
+acc_cwx two AGENT_WORKER_POLICY_CMD="$WORK/policy-cap"; rc=$?
+if [[ $rc -eq 0 && "$(ncalls agy-a)" == 0 && "$(acct_of agy-b)" == "<unset>," ]]; then
+    ok "account — a capped first candidate (exit 75) names no account for the fallback"
+else
+    bad "capped first candidate" "rc=$rc a=$(ncalls agy-a) b=[$(acct_of agy-b)]"
+fi
+
+# 14g. a policy that rejects --accounts fails closed and the message says why
+acc_reset; acc_answer google '{"account":"second"}'
+acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC" POLICY_REJECT_ACCOUNTS=1; rc=$?
+if [[ $rc -eq 3 && "$(ncalls agy-a)" == 0 ]] \
+   && grep -q "policy command exited 2" "$WORK/wx.err" && grep -q "must accept --accounts" "$WORK/wx.err"; then
+    ok "account — a policy rejecting --accounts fails closed (exit 3) with a hint that it must accept it"
+else
+    bad "policy rejects --accounts" "rc=$rc err=$(head -n 3 "$WORK/wx.err")"
+fi
+acc_reset
+acc_cwx plain AGENT_WORKER_POLICY_CMD="$POLICY_ACC" POLICY_REJECT_ACCOUNTS=1; rc=$?
+if [[ $rc -eq 0 && "$(ncalls plain-cli)" == 1 ]]; then
+    ok "account — the same policy is fine for a backend that never asks for accounts"
+else
+    bad "policy rejecting --accounts, plain backend" "rc=$rc err=$(head -n 3 "$WORK/wx.err")"
+fi
+acc_reset
+acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC" AGENT_WORKER_YES=1 POLICY_REJECT_ACCOUNTS=1; rc=$?
+if [[ $rc -eq 3 && "$(ncalls agy-a)" == 0 ]]; then
+    ok "account — AGENT_WORKER_YES=1 does not lift a policy that rejects --accounts"
+else
+    bad "YES with rejecting policy" "rc=$rc"
+fi
+
+# 14h. policy said 3 and a person approved with YES=1: no account, even if the answer names one
+acc_reset; acc_answer google '{"account":"second"}'
+acc_cwx acc AGENT_WORKER_POLICY_CMD="$POLICY_ACC" AGENT_WORKER_YES=1 POLICY_EXIT=3; rc=$?
+cap="$(newest_cap)"
+if [[ $rc -eq 0 && "$(acct_of agy-a)" == "<unset>," ]] && ! grep -q '^account:' "$cap" \
+   && row_is '.approval == "user"'; then
+    ok "account — policy exit 3 approved by YES=1 runs on the default slot (no account)"
+else
+    bad "policy 3 + YES" "rc=$rc worker=[$(acct_of agy-a)]"
+fi
+
+# 14i. account home: a backend with "account_home" runs its preflight and worker with
+# CODEX_HOME=$HOME/<prefix><account> when the policy picked an account — and only then. The
+# directory is checked first (exists, real directory, not a symlink, owned by us, not
+# group/world-writable); a bad one makes the candidate unavailable and nothing of it runs.
+
+# shellcheck disable=SC2043 # single-item loop kept so more fake worker binaries can be added
+for b in codex-acc; do
+    cat > "$ACC_BIN/$b" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "$MARKERS/$b.calls"
+printf '%s\n' "\${CODEX_HOME-<unset>}" >> "$MARKERS/$b.home"
+printf '%s\n' "\${AGENT_WORKER_ACCOUNT-<unset>}" >> "$MARKERS/$b.acct"
+cat >/dev/null
+echo "$b-reply"
+EOF
+    chmod +x "$ACC_BIN/$b"
+done
+cat > "$ACC_BIN/pf-home" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\${CODEX_HOME-<unset>}" >> "$MARKERS/pf.home"
+exit 0
+EOF
+chmod +x "$ACC_BIN/pf-home"
+
+REG9="$WORK/backends-home.json"
+cat > "$REG9" <<'JSON'
+{
+  "version": 2,
+  "roles": {
+    "home":   { "backend": "homeb", "tier": "TOP", "fallback": null },
+    "homefb": { "backend": "homeb", "tier": "TOP", "fallback": "plainb" }
+  },
+  "backends": {
+    "homeb":  { "vendor": "openai", "connection": "cli", "enabled": true, "cmd": ["codex-acc"],
+                "tier_args": { "TOP": [] }, "preflight": ["pf-home"], "account_slots": true,
+                "account_home": { "env": "CODEX_HOME", "prefix": ".codex-" }, "timeout_s": 30 },
+    "plainb": { "vendor": "google", "connection": "cli", "enabled": true, "cmd": ["plain-cli"],
+                "tier_args": { "TOP": [] }, "preflight": ["pf-acc"], "timeout_s": 30 }
+  }
+}
+JSON
+home_reset() { acc_reset; rm -f "$MARKERS"/*.home "$MARKERS"/pf.acct; rm -rf "$WORK/hh"; mkdir -p "$WORK/hh"; }
+home_cwx() { XAI_PATH="$ACC_BIN" cwx "$REG9" "$@"; }
+home_of() { tr '\n' ',' < "$MARKERS/$1.home" 2>/dev/null; }
+
+# (a) account + valid home: preflight and worker both see CODEX_HOME=<home>/.codex-<acct>
+home_reset; mkdir -m 700 "$WORK/hh/.codex-api"; acc_answer openai '{"account":"api"}'
+home_cwx home AGENT_WORKER_POLICY_CMD="$POLICY_ACC" HOME="$WORK/hh" CODEX_HOME=/caller/home; rc=$?
+cap="$(newest_cap)"
+if [[ $rc -eq 0 && "$(home_of codex-acc)" == "$WORK/hh/.codex-api," && "$(cat "$MARKERS/pf.home")" == "$WORK/hh/.codex-api" ]] \
+   && [[ "$(acct_of codex-acc)" == "api," ]] && grep -q "^account: api$" "$cap"; then
+    ok "account home — worker and preflight both see CODEX_HOME=<home>/.codex-api (the caller's CODEX_HOME replaced); header names the account"
+else
+    bad "account home passed" "rc=$rc worker=[$(home_of codex-acc)] pf=[$(cat "$MARKERS/pf.home" 2>/dev/null)] err=$(head -n 3 "$WORK/wx.err")"
+fi
+
+# (b)(c)(d) a bad home: neither the preflight nor the worker runs; unavailable like a failed preflight
+for kind in missing symlink groupw worldw file; do
+    home_reset; acc_answer openai '{"account":"api"}'
+    case "$kind" in
+        missing) want="is missing" ;;
+        symlink) mkdir -m 700 "$WORK/hh/real"; ln -s "$WORK/hh/real" "$WORK/hh/.codex-api"; want="is a symlink" ;;
+        groupw)  mkdir "$WORK/hh/.codex-api"; chmod 770 "$WORK/hh/.codex-api"; want="is writable by others" ;;
+        worldw)  mkdir "$WORK/hh/.codex-api"; chmod 702 "$WORK/hh/.codex-api"; want="is writable by others" ;;
+        file)    : > "$WORK/hh/.codex-api"; want="is not a directory" ;;
+    esac
+    home_cwx home AGENT_WORKER_POLICY_CMD="$POLICY_ACC" HOME="$WORK/hh"; rc=$?
+    cap="$(newest_cap)"
+    if [[ $rc -eq 127 && "$(ncalls codex-acc)" == 0 && ! -s "$MARKERS/pf.home" ]] \
+       && grep -q "unavailable_reason: .*account home $WORK/hh/.codex-api $want" "$cap" \
+       && grep -q "account home .* $want" "$WORK/wx.err"; then
+        ok "account home — $kind: neither preflight nor worker ran, reason logged, exit 127 (unavailable primary)"
+    else
+        bad "account home $kind" "rc=$rc calls=$(ncalls codex-acc) pf=[$(cat "$MARKERS/pf.home" 2>/dev/null)] cap=$(head -n 9 "$cap" 2>/dev/null | tr '\n' '|')"
+    fi
+done
+# ... and the fallback then runs, with no CODEX_HOME of the primary leaking to it
+home_reset; acc_answer openai '{"account":"api"}'
+home_cwx homefb AGENT_WORKER_POLICY_CMD="$POLICY_ACC" HOME="$WORK/hh"; rc=$?
+cap="$(newest_cap)"
+if [[ $rc -eq 0 && "$(ncalls codex-acc)" == 0 && "$(ncalls plain-cli)" == 1 ]] \
+   && grep -q "^fallback_reason: primary 'homeb' unavailable (.*account home .* is missing)" "$cap"; then
+    ok "account home — a missing home on the primary falls back like any unavailable primary"
+else
+    bad "account home fallback" "rc=$rc primary=$(ncalls codex-acc) fb=$(ncalls plain-cli)"
+fi
+
+# (e) no account: CODEX_HOME is whatever the caller had, even with a valid .codex-* around
+for have in set unset; do
+    home_reset; mkdir -m 700 "$WORK/hh/.codex-api"; acc_answer openai ''
+    if [[ "$have" == set ]]; then
+        home_cwx home AGENT_WORKER_POLICY_CMD="$POLICY_ACC" HOME="$WORK/hh" CODEX_HOME=/caller/home; rc=$?
+        want="/caller/home,"; wantpf="/caller/home"
+    else
+        home_cwx home AGENT_WORKER_POLICY_CMD="$POLICY_ACC" HOME="$WORK/hh"; rc=$?
+        want="<unset>,"; wantpf="<unset>"
+    fi
+    if [[ $rc -eq 0 && "$(home_of codex-acc)" == "$want" && "$(cat "$MARKERS/pf.home")" == "$wantpf" ]]; then
+        ok "account home — no account: CODEX_HOME left as the caller had it ($have)"
+    else
+        bad "account home no account ($have)" "rc=$rc worker=[$(home_of codex-acc)] pf=[$(cat "$MARKERS/pf.home" 2>/dev/null)]"
+    fi
+done
+
+# (f) registry errors (exit 2): no account_slots, an env other than CODEX_HOME, a bad prefix
+for variant in noslots badenv badprefix1 badprefix2; do
+    home_reset; mkdir -m 700 "$WORK/hh/.codex-api"; acc_answer openai '{"account":"api"}'
+    case "$variant" in
+        noslots)    jq '.backends.homeb.account_slots = false' "$REG9" > "$WORK/reg-bad.json" ;;
+        badenv)     jq '.backends.homeb.account_home.env = "HOME"' "$REG9" > "$WORK/reg-bad.json" ;;
+        badprefix1) jq '.backends.homeb.account_home.prefix = "../x-"' "$REG9" > "$WORK/reg-bad.json" ;;
+        badprefix2) jq '.backends.homeb.account_home.prefix = ".codex"' "$REG9" > "$WORK/reg-bad.json" ;;
+    esac
+    XAI_PATH="$ACC_BIN" cwx "$WORK/reg-bad.json" home AGENT_WORKER_POLICY_CMD="$POLICY_ACC" HOME="$WORK/hh"; rc=$?
+    if [[ $rc -eq 2 && "$(ncalls codex-acc)" == 0 && ! -s "$MARKERS/pf.home" ]] && grep -q "account_home" "$WORK/wx.err"; then
+        ok "account home — registry error ($variant): exit 2, nothing ran"
+    else
+        bad "account home registry $variant" "rc=$rc err=$(head -n 2 "$WORK/wx.err")"
+    fi
+done
 
 # --- tally ---------------------------------------------------------------
 
