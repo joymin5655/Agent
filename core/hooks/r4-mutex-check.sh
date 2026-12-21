@@ -104,7 +104,7 @@ case "$HOOK_EVENT" in
     SESSION_ID="$(resolve_session_id)"
     mkdir -p "$(dirname "$LOCK_FILE")" 2>/dev/null || true
     # Delegate the write to agent-session.sh claim/release: its update_lock()
-    # runs under the .mutex.d mkdir-mutex, so two concurrent Worktree events
+    # runs under the shared stable Python transaction lock, so concurrent events
     # cannot lose each other's update (an inline jq+mv here would race).
     # Same canonical root => same lock file. A 1s mutex budget keeps a busy
     # lock from stalling the hook; claim exits 1 when another session owns the
@@ -189,12 +189,14 @@ SESSION_ID="$(resolve_session_id)"
 # ---------------------------------------------------------------------------
 # Look up the resource owner
 # ---------------------------------------------------------------------------
-if [[ ! -f "$LOCK_FILE" ]]; then
-  echo "R4 reminder: '$RESOURCE' targeted but no lock file found at $LOCK_FILE — coordinate manually." >&2
-  exit 0
+STORE_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")/../infra" && pwd)/session_store.py"
+if RESOURCE_INFO="$(python3 "$STORE_PY" resource-owner "$RESOURCE" 2>/dev/null)"; then
+  OWNER=$(printf '%s' "$RESOURCE_INFO" | jq -r '.session_id // .owner // empty')
+else
+  # Backend failure is not evidence of an unclaimed production resource.
+  RESOURCE_INFO='{"owner":"unverified-resource-owner"}'
+  OWNER=unverified-resource-owner
 fi
-
-OWNER=$(jq -r --arg r "$RESOURCE" '.shared_resource_locks[$r].session_id // empty' "$LOCK_FILE" 2>/dev/null || echo "")
 
 if [[ -z "$OWNER" ]]; then
   echo "R4 reminder: '$RESOURCE' is unclaimed. Consider: AGENT_SESSION_ID=$SESSION_ID core/infra/agent-session.sh claim $RESOURCE" >&2
@@ -202,12 +204,15 @@ if [[ -z "$OWNER" ]]; then
 fi
 
 if [[ "$OWNER" == "$SESSION_ID" ]]; then
-  exit 0
+  OWNER_INSTANCE=$(printf '%s' "$RESOURCE_INFO" | jq -r '.owner_instance_id // empty')
+  if [[ -z "$OWNER_INSTANCE" || "$OWNER_INSTANCE" == "${CONTINUITY_INSTANCE_ID:-}" ]]; then
+    exit 0
+  fi
 fi
 
-CLAIMED=$(jq -r --arg r "$RESOURCE" '.shared_resource_locks[$r].claimed_at // ""' "$LOCK_FILE")
-OWNER_AGENT=$(jq -r --arg sid "$OWNER" '[.sessions[]? | select(.session_id == $sid) | .agent] | first // "unknown"' "$LOCK_FILE")
-OWNER_BRANCH=$(jq -r --arg sid "$OWNER" '[.sessions[]? | select(.session_id == $sid) | .branch] | first // "unknown"' "$LOCK_FILE")
+CLAIMED=$(printf '%s' "$RESOURCE_INFO" | jq -r '.claimed_at // "unverified"')
+OWNER_AGENT=$(printf '%s' "$RESOURCE_INFO" | jq -r '.agent // "unknown"')
+OWNER_BRANCH=$(printf '%s' "$RESOURCE_INFO" | jq -r '.branch // "unknown"')
 
 # Append to security-violations.jsonl (silent-fail)
 log_violation() {
@@ -249,7 +254,7 @@ reason = (
     f"  claimed_at    = {claimed}\n"
     f"  current       = {current}\n"
     f"Wait for the owner to release, or coordinate manually:\n"
-    f"  AGENT_SESSION_ID={owner} core/infra/agent-session.sh release {resource}"
+    "  Ask the current owner to release or offer an explicit handoff. Do not impersonate its session ID."
 )
 print(json.dumps({
     "hookSpecificOutput": {

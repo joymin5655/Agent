@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016 # Single-quoted jq programs bind their own variables.
 # Multi-agent session coordinator.
 # See rules/multi-agent-worktree.md for the full R1-R14 protocol.
 
@@ -18,12 +19,9 @@ resolve_canonical_root() {
 }
 
 REPO_ROOT="$(resolve_canonical_root)"
-LOCK_DIR="$REPO_ROOT/.agent/locks"
-LOCK_FILE="$LOCK_DIR/active-sessions.json"
-LOCK_MUTEX_DIR="$LOCK_DIR/.mutex.d"
-LOCK_HOLDER="$LOCK_MUTEX_DIR/holder"
 WORKTREES_DIR="$REPO_ROOT/.worktrees"
 
+AGENT_ENV="${AGENT:-}"
 AGENT="${AGENT:-claude}"
 AGENT_SESSION_ID_ENV="${AGENT_SESSION_ID:-}"
 SESSION_ID="${AGENT_SESSION_ID_ENV:-${AGENT}-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
@@ -31,8 +29,6 @@ SESSION_PID="${AGENT_SESSION_PID:-0}"
 if [[ ! "$SESSION_PID" =~ ^[0-9]+$ ]]; then
   SESSION_PID=0
 fi
-
-mkdir -p "$LOCK_DIR" "$WORKTREES_DIR"
 
 if ! command -v jq >/dev/null 2>&1; then
   echo "agent-session.sh requires jq (brew install jq)" >&2
@@ -61,19 +57,15 @@ ai_pid_walk() {
   return 1
 }
 
-iso_minus_minutes() {
-  local mins="$1"
-  date -u -v-"${mins}"M +"%Y-%m-%dT%H:%M:%SZ" 2>/dev/null \
-    || date -u -d "-${mins} min" +"%Y-%m-%dT%H:%M:%SZ"
+require_git_checkout() {
+  if [[ "$(git -C "$REPO_ROOT" rev-parse --is-inside-work-tree 2>/dev/null || true)" != "true" ]]; then
+    echo "agent-session: legacy coordination mutations require a Git checkout" >&2
+    return 2
+  fi
 }
 
 init_lock_file() {
-  # The mkdir-mutex lives under LOCK_DIR too: without the dir every
-  # acquire_mutex attempt fails until the timeout, which looked like contention.
-  mkdir -p "$LOCK_DIR" 2>/dev/null || true
-  if [[ ! -f "$LOCK_FILE" ]]; then
-    echo '{"sessions":[],"shared_resource_locks":{}}' > "$LOCK_FILE"
-  fi
+  run_store ensure
 }
 
 # Retry `git worktree add` when .git/config.lock race occurs.
@@ -100,64 +92,15 @@ worktree_add_retry() {
   return 1
 }
 
-acquire_mutex() {
-  # AGENT_SESSION_MUTEX_TIMEOUT (seconds, default 10): short-budget callers such
-  # as the SessionEnd hook (1.5s runtime budget) pass 1 so a busy lock cannot
-  # stall them past their deadline.
-  local timeout="${AGENT_SESSION_MUTEX_TIMEOUT:-10}" i
-  for ((i=0; i<timeout*10; i++)); do
-    if mkdir "$LOCK_MUTEX_DIR" 2>/dev/null; then
-      echo "$$" > "$LOCK_HOLDER"
-      return 0
-    fi
-    local holder; holder=$(cat "$LOCK_HOLDER" 2>/dev/null || true)
-    if [[ -n "$holder" ]] && ! kill -0 "$holder" 2>/dev/null; then
-      rm -f "$LOCK_HOLDER"
-      rmdir "$LOCK_MUTEX_DIR" 2>/dev/null || true
-    elif [[ -z "$holder" ]]; then
-      local mtime now age
-      mtime=$(stat -f %m "$LOCK_MUTEX_DIR" 2>/dev/null \
-            || stat -c %Y "$LOCK_MUTEX_DIR" 2>/dev/null \
-            || echo 0)
-      now=$(date +%s)
-      age=$((now - mtime))
-      if (( age >= 2 )); then
-        rm -f "$LOCK_HOLDER"
-        rmdir "$LOCK_MUTEX_DIR" 2>/dev/null || true
-      fi
-    fi
-    sleep 0.1
-  done
-  echo "agent-session: mutex timeout (${timeout}s)" >&2
-  return 1
-}
-
-release_mutex() {
-  if [[ -f "$LOCK_HOLDER" ]] && [[ "$(cat "$LOCK_HOLDER" 2>/dev/null)" == "$$" ]]; then
-    rm -f "$LOCK_HOLDER"
-    rmdir "$LOCK_MUTEX_DIR" 2>/dev/null || true
-  fi
-}
-trap release_mutex EXIT
-
 update_lock() {
-  init_lock_file
-  acquire_mutex || return 1
-  local rc=0 tmp
-  tmp="$(mktemp "${LOCK_FILE}.XXXXXX")" || { release_mutex; return 1; }
-  if jq "$@" "$LOCK_FILE" > "$tmp"; then
-    mv "$tmp" "$LOCK_FILE"
-  else
-    rc=$?
-    rm -f "$tmp"
-  fi
-  release_mutex
-  return $rc
+  # The Python facade holds the stable lock over read, jq transform, and write.
+  run_store update-json -- "$@"
 }
 
 cmd_start() {
   local slug="${1:-}"
   if [[ -z "$slug" ]]; then echo "usage: agent-session.sh start <task-slug>" >&2; exit 2; fi
+  require_git_checkout || return $?
   local branch="${AGENT}/${slug}"
   local worktree="$WORKTREES_DIR/${AGENT}-${slug}"
 
@@ -167,6 +110,7 @@ cmd_start() {
   fi
 
   cmd_gc >/dev/null
+  mkdir -p "$WORKTREES_DIR"
   git -C "$REPO_ROOT" worktree prune
 
   if git -C "$REPO_ROOT" show-ref --verify --quiet "refs/heads/$branch"; then
@@ -212,8 +156,7 @@ cmd_stop() {
 }
 
 cmd_list() {
-  init_lock_file
-  jq -r '
+  run_store snapshot | jq -r '
     "-- Active sessions --",
     (if (.sessions | length) == 0 then "  (none)"
      else (.sessions[] | "  [\(.agent)] \(.session_id)\n    branch=\(.branch)  pid=\(.pid)\n    started=\(.started_at)  hb=\(.heartbeat_at)\n    worktree=\(.worktree)")
@@ -223,71 +166,41 @@ cmd_list() {
     (if (.shared_resource_locks | length) == 0 then "  (none)"
      else (.shared_resource_locks | to_entries[] | "  \(.key)  owner=\(.value.session_id)  claimed=\(.value.claimed_at)")
      end)
-  ' "$LOCK_FILE"
+  '
 }
 
 cmd_gc() {
-  init_lock_file
-  local hb_cutoff res_cutoff
-  hb_cutoff=$(iso_minus_minutes 30)
-  res_cutoff=$(iso_minus_minutes 60)
-
-  local pids; pids=$(jq -r '.sessions[].pid' "$LOCK_FILE" 2>/dev/null || true)
-  local alive_pids=()
-  for pid in $pids; do
-    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then alive_pids+=("$pid"); fi
-  done
-  local alive_json="[]"
-  if (( ${#alive_pids[@]} > 0 )); then
-    alive_json=$(printf '%s\n' "${alive_pids[@]}" | jq -Rsc 'split("\n")|map(select(length>0)|tonumber)')
-  fi
-
-  update_lock --argjson alive "$alive_json" --arg hb "$hb_cutoff" --arg rc "$res_cutoff" '
-    .sessions |= map(select(
-      .heartbeat_at >= $hb
-      and (.pid == 0 or (.pid as $p | $alive | index($p) != null))
-    ))
-    | .shared_resource_locks |= with_entries(select(.value.claimed_at >= $rc))
-  '
-
-  run_store gc >/dev/null 2>&1 || true
+  # Heartbeat age is freshness, never sufficient evidence to reclaim ownership.
+  run_store gc
 }
 
 cmd_claim() {
   local resource="${1:-}"
   if [[ -z "$resource" ]]; then echo "usage: agent-session.sh claim <resource>" >&2; exit 2; fi
-  init_lock_file
-  cmd_gc >/dev/null
-
-  local owner
-  owner=$(jq -r --arg r "$resource" '.shared_resource_locks[$r].session_id // empty' "$LOCK_FILE")
-  if [[ -n "$owner" && "$owner" != "$SESSION_ID" ]]; then
-    echo "resource '$resource' already claimed:" >&2
-    jq -r --arg r "$resource" '.shared_resource_locks[$r] | "  owner=\(.session_id)  claimed=\(.claimed_at)"' "$LOCK_FILE" >&2
-    exit 1
-  fi
-  update_lock --arg sid "$SESSION_ID" --arg r "$resource" --arg ts "$(now_iso)" \
-    '.shared_resource_locks[$r] = {session_id:$sid, claimed_at:$ts}'
-  echo "claimed '$resource' for $SESSION_ID"
+  local sid
+  sid="$(resolve_self_session_id)" || return 2
+  run_store claim "$resource" --owner "$sid" || return $?
+  echo "claimed '$resource' for $sid"
 }
 
 cmd_release() {
   local resource="${1:-}"
   if [[ -z "$resource" ]]; then echo "usage: agent-session.sh release <resource>" >&2; exit 2; fi
-  update_lock --arg r "$resource" 'del(.shared_resource_locks[$r])'
+  local sid
+  sid="$(resolve_self_session_id)" || return 2
+  run_store release "$resource" --owner "$sid" || return $?
   echo "released '$resource'"
 }
 
 cmd_who_claims() {
   local resource="${1:-}"
   if [[ -z "$resource" ]]; then echo "usage: agent-session.sh who-claims <resource>" >&2; exit 2; fi
-  init_lock_file
-  jq -r --arg r "$resource" '
-    .shared_resource_locks[$r] as $v
+  run_store resource-owner "$resource" | jq -r '
+    . as $v
     | if $v == null then "(none)"
       else "owner_session=\($v.session_id)  claimed_at=\($v.claimed_at)"
       end
-  ' "$LOCK_FILE"
+  '
 }
 
 cmd_heartbeat() {
@@ -307,9 +220,9 @@ cwd_session_meta() {
   wt="$WORKTREES_DIR/$wt_name"
   [[ -d "$wt" ]] || return 1
   if [[ "$wt_name" =~ ^(claude|codex|gemini)-(.+)$ ]]; then
-    AGENT="${BASH_REMATCH[1]}"
+    AGENT="${AGENT_ENV:-${BASH_REMATCH[1]}}"
     SLUG="${BASH_REMATCH[2]}"
-    SESSION_ID="${AGENT}-wt-${SLUG}"
+    SESSION_ID="${AGENT_SESSION_ID_ENV:-${AGENT}-wt-${SLUG}}"
     WORKTREE="$wt"
     return 0
   fi
@@ -317,6 +230,7 @@ cwd_session_meta() {
 }
 
 cwd_main_meta() {
+  require_git_checkout >/dev/null 2>&1 || return 1
   local cwd; cwd="$(pwd -P)"
   [[ "$cwd" == "$REPO_ROOT" ]] || return 1
   AGENT="${AGENT:-claude}"
@@ -338,8 +252,6 @@ cmd_register_cwd() {
     return 0
   fi
   init_lock_file
-  local existing
-  existing=$(jq -r --arg sid "$SESSION_ID" '.sessions[]? | select(.session_id == $sid) | .session_id' "$LOCK_FILE" 2>/dev/null || true)
   local branch
   branch=$(git -C "$WORKTREE" branch --show-current 2>/dev/null || echo "${AGENT}/${SLUG}")
   local ts; ts="$(now_iso)"
@@ -347,18 +259,17 @@ cmd_register_cwd() {
   if [[ "$cwd_type" == "main" ]]; then
     pid_val="$(ai_pid_walk 2>/dev/null || echo 0)"
   fi
-  if [[ -n "$existing" ]]; then
-    update_lock --arg sid "$SESSION_ID" --arg ts "$ts" \
-      '.sessions |= map(if .session_id == $sid then .heartbeat_at = $ts else . end)'
-  else
-    local entry
-    entry=$(jq -n \
+  local entry
+  entry=$(jq -n \
       --arg sid "$SESSION_ID" --arg ag "$AGENT" --argjson pid "$pid_val" \
       --arg wt "$WORKTREE" --arg br "$branch" --arg ts "$ts" \
       --arg ct "$cwd_type" --arg sm "${TASK_SUMMARY:-hook-managed}" \
       '{session_id:$sid, agent:$ag, pid:$pid, worktree:$wt, branch:$br, started_at:$ts, heartbeat_at:$ts, cwd_type:$ct, task_summary:$sm}')
-    update_lock --argjson e "$entry" '.sessions += [$e]'
-  fi
+  update_lock --argjson e "$entry" --arg sid "$SESSION_ID" --arg ts "$ts" '
+    if any(.sessions[]?; .session_id == $sid) then
+      .sessions |= map(if .session_id == $sid then .heartbeat_at = $ts else . end)
+    else .sessions += [$e] end
+  '
 }
 
 cmd_heartbeat_cwd() {
@@ -462,6 +373,13 @@ resolve_self_session_id() {
 }
 
 run_store() {
+  # Read-only views may describe an empty non-Git directory. Legacy mutation
+  # helpers must not create pseudo-repository state for a home-directory chat;
+  # canonical continuity owns lifecycle observation outside Git checkouts.
+  case "${1:-}" in
+    snapshot|dashboard|peek|tail-feed|resource-owner) ;;
+    *) require_git_checkout || return $? ;;
+  esac
   local script_dir
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
   local store="$script_dir/session_store.py"

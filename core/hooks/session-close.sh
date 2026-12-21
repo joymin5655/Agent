@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stop hook — session close cleanup + broadcast 'done' + macOS notification (optional).
+# Stop checkpoints a turn. Only SessionEnd releases a session registration.
 
 set -euo pipefail
 
@@ -18,6 +18,7 @@ resolve_canonical_root() {
 }
 
 PROJECT_ROOT="$(resolve_canonical_root)"
+FRAMEWORK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 # 0. SessionEnd — cheap lock/session release ONLY. ALL SessionEnd hooks share
 # a 1.5s budget (docs/hook-protocol.md), so this branch must skip everything
@@ -32,17 +33,9 @@ if [[ -z "$HOOK_EVENT" ]]; then
 fi
 
 if [[ "$HOOK_EVENT" == "SessionEnd" ]]; then
-  SESSION_SH="$PROJECT_ROOT/core/infra/agent-session.sh"
-  if [[ -x "$SESSION_SH" ]]; then
-    # 1s mutex budget: SessionEnd hooks share a 1.5s runtime budget, and
-    # update_lock() would otherwise wait up to 10s on a contended lock.
-    export AGENT_SESSION_MUTEX_TIMEOUT=1
-    if [[ -n "${AGENT_SESSION_ID:-}" ]]; then
-      "$SESSION_SH" stop >/dev/null 2>&1 || true
-    else
-      "$SESSION_SH" stop-cwd >/dev/null 2>&1 || true
-    fi
-  fi
+  # The legacy wire shape has no execution-generation token. A delayed native
+  # SessionEnd must not delete a newer registration sharing its conversation ID.
+  # Exact instance release belongs to continuity; explicit legacy stop remains.
   exit 0
 fi
 
@@ -55,27 +48,18 @@ if [[ -f "$TODO_FILE" ]]; then
   fi
 fi
 
-# 2. Per-session tmpfile cleanup (matches session-init.py)
-rm -f /tmp/agent-dept-* 2>/dev/null || true
-rm -f /tmp/agent-harness-checked 2>/dev/null || true
-rm -f /tmp/agent-importance-checked 2>/dev/null || true
-rm -f /tmp/agent-purpose-declared 2>/dev/null || true
-rm -f /tmp/agent-harness-bypass 2>/dev/null || true
-rm -f /tmp/agent-build-error 2>/dev/null || true
-rm -f /tmp/agent-advisor-consulted 2>/dev/null || true
-rm -f /tmp/agent-intent-feature 2>/dev/null || true
-rm -f /tmp/agent-review-model 2>/dev/null || true
-rm -f /tmp/agent-plan-approved 2>/dev/null || true
+# 2. Legacy global temporary flags carry no instance ownership evidence.
+# A turn stop must not clear shared state belonging to another running session.
 
 # 3. macOS notification (silent on non-macOS)
 if command -v osascript >/dev/null 2>&1; then
-  osascript -e 'display notification "Session ended" with title "Agent" sound name "Purr"' >/dev/null 2>&1 &
+  osascript -e 'display notification "Turn checkpointed" with title "Agent" sound name "Purr"' >/dev/null 2>&1 &
 fi
 
-# 4. Broadcast 'done' event for multi-session visibility
-SESSION_SH="$PROJECT_ROOT/core/infra/agent-session.sh"
+# 4. A stopped turn is not evidence that its work has completed.
+SESSION_SH="$FRAMEWORK_ROOT/core/infra/agent-session.sh"
 if [[ -x "$SESSION_SH" ]]; then
-  "$SESSION_SH" broadcast "done" "session ended" 2>/dev/null || true
+  "$SESSION_SH" broadcast intent "turn stopped; completion unverified" 2>/dev/null || true
 fi
 
 exit 0

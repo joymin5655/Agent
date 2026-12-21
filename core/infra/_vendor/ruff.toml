@@ -1,0 +1,3 @@
+# Preserve upstream source byte-for-byte; verify it with the upstream test suite.
+exclude = ["tomli"]
+force-exclude = true

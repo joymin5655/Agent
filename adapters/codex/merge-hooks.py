@@ -3,19 +3,27 @@
 
 Usage: merge-hooks.py <hooks.json.template> <framework-root> <target hooks.json>
 
-Other tools register hooks in the same ~/.codex/hooks.json, so this never
-overwrites it: every hook entry whose command runs adapters/codex/adapter.sh
-(any checkout path) is Agent-owned and replaced by the rendered template; all
-other entries, groups, and top-level keys are kept in place. A group left empty
-by the removal is dropped. Prints one status line; exits 1 on unreadable input.
+Managed installations must use their registered owner; this command refuses
+before writing when an ownership receipt exists. Without a receipt, legacy
+entries running adapters/codex/adapter.sh are replaced by the template. Other
+entries, groups, and top-level keys remain. Prints one status line; exits 1 on
+unreadable input or ownership conflict.
 """
 from __future__ import annotations
 
 import json
 import os
-import shutil
 import sys
 import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core/infra"))
+from install_ownership import (
+    OwnershipError,
+    installation_lock,
+    preflight,
+    validate_targets,
+)
 
 OWNED_MARKER = "/adapters/codex/adapter.sh"
 # The root lands inside a double-quoted shell word in each hook command.
@@ -44,15 +52,21 @@ def merge(existing: dict, rendered: dict) -> dict:
     return out
 
 
-def main() -> int:
-    if len(sys.argv) != 4:
-        print(__doc__.strip().splitlines()[2], file=sys.stderr)
-        return 2
-    template, root, target = sys.argv[1:]
-    if UNSAFE_ROOT_CHARS & set(root):
-        print(f"  ERROR: checkout path {root!r} contains a shell-active character; move the "
-              "checkout to a plain path — hooks.json left untouched", file=sys.stderr)
-        return 1
+def _atomic_write(path: str, body: bytes) -> None:
+    validate_targets([path])
+    fd, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".hooks.json.")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(body)
+            stream.flush()
+            os.fsync(stream.fileno())
+        validate_targets([path])
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _install(template: str, root: str, target: str) -> int:
     with open(template) as f:
         rendered = json.loads(f.read())
     for groups in rendered["hooks"].values():
@@ -75,20 +89,39 @@ def main() -> int:
     if merged == existing:
         print(f"  up-to-date: {target}")
         return 0
-    # Write through a symlinked hooks.json (dotfile setups) atomically.
-    real = os.path.realpath(target)
+    # Freeze the canonical parent, never follow a final-component alias.
+    real = str(Path(target).absolute().parent.resolve() / Path(target).name)
     os.makedirs(os.path.dirname(real) or ".", exist_ok=True)
     if existing:
-        shutil.copy2(real, target + ".bak")
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real) or ".", prefix=".hooks.json.")
-    with os.fdopen(fd, "w") as f:
-        json.dump(merged, f, indent=2)
-        f.write("\n")
-    os.replace(tmp, real)
+        _atomic_write(target + ".bak", Path(real).read_bytes())
+    _atomic_write(real, (json.dumps(merged, indent=2) + "\n").encode())
     kept = sum(1 for gs in merged["hooks"].values() for g in gs for h in g.get("hooks", []) if not _owned(h))
     note = f" (kept {kept} non-Agent hook(s); backup {os.path.basename(target)}.bak)" if existing else ""
     print(f"  installed: {target}{note}")
     return 0
+
+
+def main() -> int:
+    if len(sys.argv) != 4:
+        print(__doc__.strip().splitlines()[2], file=sys.stderr)
+        return 2
+    template, root, target = sys.argv[1:]
+    if UNSAFE_ROOT_CHARS & set(root):
+        print(f"  ERROR: checkout path {root!r} contains a shell-active character; move the "
+              "checkout to a plain path — hooks.json left untouched", file=sys.stderr)
+        return 1
+    home = Path(target).absolute().parent.resolve()
+    target = str(home / Path(target).name)
+    try:
+        validate_targets([target, target + ".bak"])
+        preflight(home)
+        with installation_lock(home):
+            validate_targets([target, target + ".bak"])
+            preflight(home)
+            return _install(template, root, target)
+    except (OSError, OwnershipError) as exc:
+        print(f"  ERROR: installation ownership: {exc}; hooks.json left untouched", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

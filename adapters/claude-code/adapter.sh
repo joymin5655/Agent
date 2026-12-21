@@ -46,5 +46,12 @@ if [[ ! -x "$HOOK_PATH" ]]; then
     exit 0
 fi
 
-# Exec the hook. Stdin/stdout/stderr inherited. Exit code propagated.
-exec "$HOOK_PATH"
+# Preserve the native envelope and also pass exact identity to legacy shell
+# entrypoints which cannot read stdin after their caller has consumed it.
+export AGENT=claude AGENT_FRAMEWORK_ROOT="$FRAMEWORK_ROOT"
+INPUT="$(cat)"
+if command -v python3 >/dev/null 2>&1; then
+    NATIVE_ID="$(printf '%s' "$INPUT" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); s=d.get("session_id"); print(s if isinstance(s,str) else "")' 2>/dev/null || true)"
+    if [[ -n "$NATIVE_ID" ]]; then export AGENT_SESSION_ID="$NATIVE_ID"; fi
+fi
+printf '%s' "$INPUT" | "$HOOK_PATH"
