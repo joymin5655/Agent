@@ -30,6 +30,13 @@ advisory. Named shared resources are explicit `shared:<name>` claims.
 Invoke the configured launcher or `python3 core/infra/continuity.py --config FILE`.
 
 - `status [--project PATH]`, `tasks [--project PATH]`, `search QUERY`: pure reads.
+  `status` lists every registered instance and claim (a full liveness map for tools).
+  `status --live` keeps only sessions that may still be working (not ended, process not
+  gone; with `--project`, only that project's, matched by repository root, alias or a
+  checkout inside it) and the claims that can still refuse a claim there, including another
+  project's shared names and checkouts above the project. It counts the rest in `omitted` —
+  the form to read at task start. A folder inside a repository widens to the repository for
+  sessions and claims; `tasks` keeps the folder as given.
 - `register --runtime codex --session FULL_ID --cwd CHECKOUT`: create an instance.
 - `claim --instance UUID [RESOURCE]`: begin a writing phase; omit the resource for
   the instance's physical checkout. `release` accepts the same arguments.

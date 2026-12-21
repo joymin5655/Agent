@@ -158,6 +158,66 @@ def view(config: dict[str, object], store: ContinuityStore, project: str | None 
     return data
 
 
+def live_view(config: dict[str, object], data: dict[str, object],
+              project: str | None) -> dict[str, object]:
+    """Narrow a status view to the sessions that may still be working, for reading at task start.
+
+    Ended sessions, sessions whose process is gone and, with a project, other projects' sessions
+    are hidden; `omitted` counts what was left out. A project is matched as the hook matches it
+    (repository root, aliases, or a checkout inside it). A claim stays while it can still refuse
+    a claim here: its owner is kept, the store no longer holds its owner, or its owner may still
+    run and holds a shared name or a checkout above this project. The default view is unchanged:
+    sweepers and movers read it as a full liveness map.
+    """
+    aliases = config.get("artifact_aliases", {})
+    root = Path(project_root(Path(project).expanduser())) if project else None
+    scope = aliases.get(str(root), str(root)) if root else None
+    # The project's folders: its scope and every alias of it, whichever one was asked for.
+    places = ([Path(scope)] + [Path(key) for key, value in aliases.items() if value == scope]
+              if root else [])
+
+    def active(row: dict[str, object]) -> bool:
+        return row.get("state") != "ended" and row.get("liveness") != "dead"
+
+    def here(row: dict[str, object]) -> bool:
+        if root is None:
+            return True
+        if aliases.get(row.get("project_root"), row.get("project_root")) == scope:
+            return True
+        # Legacy registry rows carry an unresolved working folder and no project root.
+        checkout = row.get("checkout")
+        return isinstance(checkout, str) and any(
+            Path(checkout).resolve().is_relative_to(place) for place in places)
+
+    sessions = [row for row in data["sessions"] if active(row) and here(row)]
+    kept = {row["instance_id"] for row in sessions}
+    owners = {row["instance_id"]: row for row in data["sessions"]}
+    # A checkout above any of these refuses claims in it, worktrees kept outside included.
+    claimable = places + [Path(row["checkout"]) for row in sessions]
+
+    def refuses_here(key: str, claim: dict[str, object]) -> bool:
+        owner = owners.get(claim.get("owner_instance_id"))
+        if owner is None or owner["instance_id"] in kept:
+            return True
+        if root is None or not active(owner):
+            return False
+        if key.startswith("shared:"):
+            return True
+        held = Path(key[len("checkout:"):])
+        return any(place.is_relative_to(held) for place in claimable)
+
+    claims = {key: claim for key, claim in data["claims"].items() if refuses_here(key, claim)}
+    legacy = [row for row in data["legacy_sessions"] if active(row) and here(row)]
+    overlaps = [row for row in data["overlaps"] if set(row["instances"]) <= kept]
+    return {**data, "sessions": sessions, "claims": claims, "legacy_sessions": legacy,
+            "overlaps": overlaps,
+            "omitted": {"sessions": len(data["sessions"]) - len(sessions),
+                        "claims": len(data["claims"]) - len(claims),
+                        "legacy_sessions": len(data["legacy_sessions"]) - len(legacy),
+                        "overlaps": len(data["overlaps"]) - len(overlaps)},
+            "full_view": "the same command without --live"}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config")
@@ -166,6 +226,9 @@ def main(argv: list[str] | None = None) -> int:
     for command in ("status", "tasks", "search"):
         p = sub.add_parser(command)
         p.add_argument("--project")
+        if command == "status":
+            p.add_argument("--live", action="store_true",
+                           help="only sessions that may still be working (and their claims)")
         if command == "search":
             p.add_argument("query")
     p = sub.add_parser("register")
@@ -244,6 +307,8 @@ def main(argv: list[str] | None = None) -> int:
         } else None
         if args.command == "status":
             result = view(config, store, args.project)
+            if args.live:
+                result = live_view(config, result, args.project)
         elif args.command == "tasks":
             result = tasks.list(args.project)
         elif args.command == "search":
