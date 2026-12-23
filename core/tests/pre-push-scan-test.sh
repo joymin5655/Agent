@@ -26,6 +26,8 @@ check() {
 TMP_ROOT="$(mktemp -d)"
 trap 'rm -rf "$TMP_ROOT"' EXIT
 unset AGENT_SECRET_KEYWORDS
+# Only what a case sets itself: the caller's git config (hooksPath, gpgsign, textconv …) stays out.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 FAKE_KEY="sk-$(printf 'Z9%.0s' $(seq 1 24))"
 FAKE_TOKEN="s3cr3t$(printf 'x%.0s' $(seq 1 10))"
@@ -36,9 +38,9 @@ mkrepo() { # mkrepo <name> -> work tree on branch feat, with origin/main; hooks 
   git init -q --bare -b main "$d/remote.git"
   git init -q -b main "$d/work"
   (cd "$d/work" && git config user.email t@example.com && git config user.name t \
-    && git config commit.gpgsign false && echo base > README.md && git add README.md \
-    && git commit -q -m base && git remote add origin "$d/remote.git" \
-    && git push -q origin main 2>/dev/null && git checkout -q -b feat)
+    && echo base > README.md && git add README.md && git commit -q -m base \
+    && git remote add origin "$d/remote.git" && git push -q origin main 2>/dev/null \
+    && git checkout -q -b feat)
   echo "$d/work"
 }
 link_hooks() { # the layout setup.sh --project makes
@@ -71,16 +73,31 @@ run_hook "$W"
 [[ $RC -eq 15 && "$ERR" == *"secret patterns detected"* ]]; check "fake key blocks (exit 15)" $?
 [[ "$ERR" == *"(sk-...)"* && "$ERR" != *"$FAKE_KEY"* ]]
 check "the block names the kind of secret, never the value" $?
-git -C "$W" push -q origin feat >/dev/null 2>&1; PUSH_RC=$?
-[[ $PUSH_RC -ne 0 ]] && ! git -C "$TMP_ROOT/consumer/remote.git" rev-parse -q --verify feat >/dev/null
-check "real git push is rejected and nothing reaches the remote" $?
+PUSH_ERR="$(git -C "$W" push -q origin feat 2>&1)"; PUSH_RC=$?
+[[ $PUSH_RC -ne 0 && "$PUSH_ERR" == *"secret patterns detected"* ]] \
+  && ! git -C "$TMP_ROOT/consumer/remote.git" rev-parse -q --verify feat >/dev/null
+check "real git push is rejected by the scan and nothing reaches the remote" $?
 
 echo
-echo "=== what the repo or the user has set does not switch the scan off ==="
+echo "=== the pushed text is scanned, not what git is set up to show for it ==="
 git -C "$W" config color.ui always
+run_hook "$W"
+[[ $RC -eq 15 ]]; check "color.ui=always: fake key still blocks (exit 15)" $?
+git -C "$W" config --unset color.ui
 git -C "$W" config diff.external true
 run_hook "$W"
-[[ $RC -eq 15 ]]; check "color.ui=always + diff.external: fake key still blocks (exit 15)" $?
+[[ $RC -eq 15 ]]; check "diff.external: fake key still blocks (exit 15)" $?
+git -C "$W" config --unset diff.external
+echo '*.py diff=filter' > "$W/.git/info/attributes"
+git -C "$W" config diff.filter.textconv true
+run_hook "$W"
+[[ $RC -eq 15 ]]; check "textconv that shows nothing: fake key still blocks (exit 15)" $?
+W="$(mkrepo decrypt)"; link_hooks "$W"
+commit_text "$W" src/app.py "CIPHERTEXT"
+echo '*.py diff=filter' > "$W/.git/info/attributes"
+git -C "$W" config diff.filter.textconv "sed s/CIPHERTEXT/$FAKE_KEY/"
+run_hook "$W"
+[[ $RC -eq 0 ]] && none_skipped; check "textconv that decrypts: the encrypted file passes" $?
 W="$(mkrepo bytes)"; link_hooks "$W"
 commit_text "$W" src/app.py "token = \"$FAKE_KEY\"  # caf"$'\351'
 # A UTF-8 locale (GNU grep drops such a line as binary) and a strict stdin (python raises).
@@ -131,6 +148,22 @@ cp "$HOOKS/scan-push-diff.py" "$HOOKS/scan-remote-url.py" "$W/core/git-hooks/"
 run_hook "$W" hooks
 [[ $RC -eq 15 ]] && none_skipped
 check "hook file copied on its own: the repo's own core/git-hooks is still used" $?
+
+echo
+echo "=== a scan that cannot run says so; it neither blocks nor passes in silence ==="
+W="$(mkrepo cannot)"; link_hooks "$W"
+commit_text "$W" src/app.py "x = 1"
+mkdir "$TMP_ROOT/bin"
+printf '#!/bin/sh\nexit 127\n' > "$TMP_ROOT/bin/python3"  # a pyenv shim without that version
+chmod +x "$TMP_ROOT/bin/python3"
+PATH="$TMP_ROOT/bin:$PATH" run_hook "$W"
+[[ $RC -eq 0 && "$ERR" == *"skipping diff scan"* && "$ERR" == *"skipping remote URL scan"* ]]
+check "python3 on PATH that cannot start counts as missing, not as a finding" $?
+[[ "$ERR" != *"NOT scanned"* ]]; check "(control) origin/main exists: the push was compared" $?
+git -C "$W" update-ref -d refs/remotes/origin/main
+run_hook "$W"
+[[ $RC -eq 0 && "$ERR" == *"origin/main.."*"NOT scanned"* ]]
+check "new branch, no origin/main to compare with: the hook says it was not scanned" $?
 
 echo
 echo "=== Results: $PASS passed, $FAIL failed ==="

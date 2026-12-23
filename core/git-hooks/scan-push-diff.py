@@ -68,7 +68,8 @@ SECRET_PATTERNS = [
 
 
 def mask(text: str) -> str:
-    """Cut every value-like run to four characters: this goes to terminals and AI transcripts."""
+    """Cut each run of 20+ value characters, the least a key pattern above matches, to four: this
+    goes to terminals and AI transcripts."""
     return re.sub(r"[A-Za-z0-9_\-.]{20,}", lambda m: m.group(0)[:4] + "***", text)
 
 
