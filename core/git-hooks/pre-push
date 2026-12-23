@@ -72,7 +72,8 @@ while read -r _ local_sha _ remote_sha; do
   # declared-deny can still be dodged by such a name; the risk-paths reader is byte-safe but the
   # name arrives quoted. Pre-existing on main. Full close = a -z/NUL pipeline end to end (see the
   # AG-queue follow-up); the repo already uses `-z` in review-evidence.py / impact-context.py.
-  files="$(git -c core.quotepath=off diff --name-only "$range" 2>/dev/null || true)"
+  files="$(git -c core.quotepath=off diff --name-only "$range" 2>/dev/null)" \
+    || echo "${YELLOW}⚠ git cannot compare $range here — what this pushes is NOT scanned.${NC}" >&2
   DIFF_FILES="${DIFF_FILES}${files}
 "
 done
@@ -82,10 +83,21 @@ if [ -z "$DIFF_FILES" ]; then
   exit 0
 fi
 
+# The scans ship beside this hook. A consumer repo gets here through its .git-hooks-framework
+# symlink and has no core/ of its own, so look beside the hook first, then in the repo's copy.
+# Trying each on empty input tells "cannot run" (no such file, no python3, a python3 that does not
+# start) from "found a secret": both exit non-zero.
+find_scan() { # find_scan <file> -> the copy that runs, or nothing
+  local cand
+  for cand in "$(dirname "${BASH_SOURCE[0]}")/$1" "$ROOT/core/git-hooks/$1"; do
+    if python3 "$cand" </dev/null >/dev/null 2>&1; then printf '%s\n' "$cand"; return 0; fi
+  done
+}
+
 # 0) Remote-URL credential scan (W-3) — a token baked into the remote URL lives
 #    in .git/config, never in a tracked file, so every content scanner misses it.
-URL_SCAN="$ROOT/core/git-hooks/scan-remote-url.py"
-if command -v python3 >/dev/null 2>&1 && [ -f "$URL_SCAN" ]; then
+URL_SCAN="$(find_scan scan-remote-url.py)"
+if [ -n "$URL_SCAN" ]; then
   REMOTE_URL="$(git remote get-url "$REMOTE" 2>/dev/null || true)"
   if [ -n "$REMOTE_URL" ]; then
     # shellcheck disable=SC2069  # intentional: drop stdout, keep stderr on the hook stdout; the failure branch re-runs the scan to print it on stderr
@@ -95,6 +107,8 @@ if command -v python3 >/dev/null 2>&1 && [ -f "$URL_SCAN" ]; then
       fail=1
     fi
   fi
+else
+  echo "${YELLOW}⚠ python3 or scan-remote-url.py unavailable — skipping remote URL scan.${NC}" >&2
 fi
 
 # 1) gitleaks on push range
@@ -114,7 +128,7 @@ else
 fi
 
 # 2) Secret diff content scan — Layer 6
-SCAN_PY="$ROOT/core/git-hooks/scan-push-diff.py"
+SCAN_PY="$(find_scan scan-push-diff.py)"
 EXEMPT_GLOBS=(
   ":!core/git-hooks/tests/*"
   ":!core/git-hooks/scan-push-diff.py"
@@ -134,8 +148,12 @@ EXEMPT_GLOBS=(
   ":!*/tests/*"
   ":!*/test/*"
 )
-if command -v python3 >/dev/null 2>&1 && [ -f "$SCAN_PY" ]; then
-  DIFF_CONTENT="$(git diff "$DIFF_RANGE" -- "${EXEMPT_GLOBS[@]}" 2>/dev/null | grep -E '^\+' | sed 's/^+//' || true)"
+if [ -n "$SCAN_PY" ]; then
+  # Scan the pushed text, not what git is set up to show for it: diff.external, a textconv filter
+  # and color.ui=always each hide a secret from the "+" match below, and GNU grep in a UTF-8 locale
+  # drops a line that holds an invalid byte.
+  DIFF_CONTENT="$(git diff --no-ext-diff --no-textconv --no-color "$DIFF_RANGE" -- "${EXEMPT_GLOBS[@]}" \
+    2>/dev/null | LC_ALL=C grep -aE '^\+' | LC_ALL=C sed 's/^+//' || true)"
   if [ -n "$DIFF_CONTENT" ]; then
     if ! echo "$DIFF_CONTENT" | python3 "$SCAN_PY"; then
       echo "${RED}✗ secret diff scan failed — push blocked.${NC}" >&2
