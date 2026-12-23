@@ -14,9 +14,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now found beside the hook, so a push with a secret in its diff or a credential in its remote URL
   is stopped there too (exit 15 and 1). A scan whose script is missing, or whose `python3` is
   missing or does not start, says that it was skipped.
-- `pre-push` compares a new branch with `origin/main` only. Where that ref does not exist (another
-  default branch, the first push of a repo) nothing was scanned and the hook reported a pass; it
-  still lets the push through, but now says that it was not scanned.
+- `pre-push` scans every ref of a push. With several branches in one push, only the last one's diff
+  and commits went through the two secret scans.
+- `pre-push` compared a new branch with `origin/main` only. Where that ref does not exist (another
+  default branch, the first push of a repo) nothing was scanned and the hook reported a pass, and a
+  first push to a second remote skipped everything `origin` already had. A new or rewritten branch is
+  now compared with the branches that the remote being pushed to has at that moment: the hook asks it
+  (`git ls-remote`, once per push) and does not go by the last fetch, which can be of a remote that was
+  since rewound or replaced by a new URL. Where a branch that this clone follows has moved on, it
+  fetches the new tip without moving any ref. Where it knows of no history that the two share, it says
+  so and scans everything the push sends. If the remote does not answer, or git is older than 2.31, it
+  goes by the last fetch and warns that this can miss something.
+- `pre-push` names a range that git cannot read as not scanned, and leaves it out of what gitleaks is
+  given: with one such range gitleaks (8.30.1) reads no commit at all and passes. A local ref with a
+  space in it (`git push origin ":/fix typo:refs/heads/topic"`) is scanned; it was taken for such a
+  range.
+- `pre-push` risk-area check: a file that several pushed branches change counts once. Counted once per
+  branch, a few large branches together went over the limit of `hook_config.py`, which is taken for a
+  hit on every declared area.
+- `pre-push` messages on a terminal are in colour; they showed the escape codes as text.
 - `pre-push` pushed-diff scan: it no longer passes unscanned when the diff holds a byte that is not
   UTF-8, or when git is set up to show something else than the pushed text (`diff.external`, a
   `textconv` filter, `color.ui=always`). A hit on a key value now shows at most four characters of

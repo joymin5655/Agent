@@ -33,37 +33,90 @@
 set -euo pipefail
 
 if [ -t 2 ]; then
-  RED='\033[0;31m'
-  YELLOW='\033[0;33m'
-  GREEN='\033[0;32m'
-  BLUE='\033[0;34m'
-  NC='\033[0m'
+  RED=$'\033[0;31m'
+  YELLOW=$'\033[0;33m'
+  GREEN=$'\033[0;32m'
+  BLUE=$'\033[0;34m'
+  NC=$'\033[0m'
 else
   RED=''; YELLOW=''; GREEN=''; BLUE=''; NC=''
 fi
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 REMOTE="${1:-origin}"
+REMOTE_AT="${2:-$(git remote get-url --push "$REMOTE" 2>/dev/null || echo "$REMOTE")}"  # git passes the URL it pushes to
 fail=0
 
 RISK_DATA_PATTERN="${AGENT_RISK_DATA_PATTERN:-^.*/migrations/.*\.sql$}"
 RISK_DEPLOY_PATTERN="${AGENT_RISK_DEPLOY_PATTERN:-^.*/functions/.*/index\.ts$}"
 
+# What the remote being pushed to has: the tips of the branches it lists right now. Its
+# remote-tracking refs will not do: they are from the last fetch. Since then the remote may have been
+# rewound or emptied, or `git remote set-url` may have made it another repository, one that is
+# public, and what only the old one had would go out unscanned.
+REMOTE_HAS=""
+asked=""
+# git applies insteadOf to every URL it is given, and it has done that to this one. So git gets a
+# stand-in, and one rule that turns it into the URL. The rule goes in through the environment (git
+# 2.31): `git -c` would cut it at the first "=" in the URL and print the piece, password and all.
+STAND_IN="the-remote-of-this-push"
+at_remote() (
+  n="${GIT_CONFIG_COUNT:-0}"
+  export GIT_CONFIG_COUNT="$((n + 1))" "GIT_CONFIG_KEY_$n=url.$REMOTE_AT.insteadOf" "GIT_CONFIG_VALUE_$n=$STAND_IN"
+  exec git "$@"
+)
+which_are_here() { GIT_NO_LAZY_FETCH=1 git cat-file --batch-check; }  # a partial clone would get the others
+ask_remote() {
+  local listed new
+  [ -z "$asked" ] || return 0  # once per push
+  asked=1
+  # Only lines that start with a hash: the remote can name a branch "x<newline>HEAD".
+  if ! listed="$(at_remote ls-remote --heads -- "$STAND_IN" </dev/null | LC_ALL=C sed -nE $'/^[0-9a-f]{40,}\t/p')"; then
+    echo "${YELLOW}⚠ This remote does not say what it has — going by the last fetch of it. If it was rewound or is another repository since, part of this push is NOT scanned.${NC}" >&2
+    REMOTE_HAS="$(git for-each-ref --format='%(objectname)' "refs/remotes/$REMOTE/")"
+    return 0
+  fi
+  # A branch that this clone follows and that has moved on since the last fetch: get its new tip, or it
+  # would look like one that shares nothing with what is being pushed. No ref moves, and the only commits
+  # named to the remote are those of its remote-tracking refs. Any other tip this clone does not have is
+  # left out (a shallow or single-branch clone would get whole histories): that scans more, not less.
+  new="$(REFS="refs/remotes/$REMOTE/" LC_ALL=C awk -F'\t' '
+      NR == FNR { follows["refs/heads/" substr($0, length(ENVIRON["REFS"]) + 1)]; next }
+      $2 in follows { print $1 }' \
+      <(git for-each-ref --format='%(refname)' "refs/remotes/$REMOTE/") <(printf '%s\n' "$listed") \
+    | which_are_here | sed -n 's/ missing$//p')"
+  if [ -n "$new" ]; then
+    echo "pre-push: this remote has moved on since the last fetch — getting that to compare with (no ref moves)" >&2
+    printf '%s\n' "$new" | at_remote fetch -q --no-tags --no-prune-tags --no-write-fetch-head \
+      --no-recurse-submodules --no-auto-maintenance --negotiation-tip="refs/remotes/$REMOTE/*" \
+      --stdin -- "$STAND_IN" || true
+  fi
+  REMOTE_HAS="$(printf '%s\n' "$listed" | LC_ALL=C cut -f1 | which_are_here | sed -n 's/ commit .*//p')"
+}
+
+not_scanned() { # not_scanned <range>
+  echo "${YELLOW}⚠ git cannot read all of $1 here — what this pushes is NOT scanned.${NC}" >&2
+}
+
 # stdin (git pre-push):  <local_ref> <local_sha> <remote_ref> <remote_sha>  (one line per branch)
 DIFF_FILES=""
-DIFF_RANGE=""
-ZERO=0000000000000000000000000000000000000000
-while read -r _ local_sha _ remote_sha; do
-  [ -z "${local_sha:-}" ] && continue
-  if [ "$local_sha" = "$ZERO" ]; then
-    continue  # branch delete
+DIFF_RANGE=""  # every pushed ref's range, separated by spaces
+unread=""
+EMPTY_TREE="$(git hash-object -t tree /dev/null)"
+while IFS= read -r line || [ -n "$line" ]; do  # a wrapper may hand over the last line without its newline
+  # Taken from the end: the local ref is what the user typed, and that can hold spaces (":/fix typo").
+  remote_sha="${line##* }"; line="${line% * *}"; local_sha="${line##* }"
+  case "$local_sha" in *[!0]*) ;; *) continue ;; esac  # branch delete: all zeros, 40 or (SHA-256) 64
+  if git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+    base="$remote_sha"
+  else  # a new or rewritten branch, or a remote commit this clone does not have
+    ask_remote
+    # Nothing in common with the remote, or nothing on it: compared with the empty tree, all is new.
+    # shellcheck disable=SC2086  # one argument per commit
+    base="$(git merge-base "$local_sha" $REMOTE_HAS 2>/dev/null)" || base="$EMPTY_TREE"
   fi
-  if [ "$remote_sha" = "$ZERO" ]; then
-    range="origin/main..$local_sha"  # new branch — diff against main
-  else
-    range="$remote_sha..$local_sha"
-  fi
-  DIFF_RANGE="$range"
+  range="$base..$local_sha"
+  case " $DIFF_RANGE " in *" $range "*) continue ;; esac  # a second name for the same commit
   # core.quotepath=off: by default git renders a non-ASCII path as a double-quoted, octal-escaped
   # string ("db/migrations/\355...sql"), which no built-in risk pattern or hook_config matcher
   # recognises, so a risk-area file with a non-ASCII name slips the scan. Off prints the real UTF-8
@@ -72,16 +125,25 @@ while read -r _ local_sha _ remote_sha; do
   # declared-deny can still be dodged by such a name; the risk-paths reader is byte-safe but the
   # name arrives quoted. Pre-existing on main. Full close = a -z/NUL pipeline end to end (see the
   # AG-queue follow-up); the repo already uses `-z` in review-evidence.py / impact-context.py.
-  files="$(git -c core.quotepath=off diff --name-only "$range" 2>/dev/null)" \
-    || echo "${YELLOW}⚠ git cannot compare $range here — what this pushes is NOT scanned.${NC}" >&2
-  DIFF_FILES="${DIFF_FILES}${files}
+  if files="$(git -c core.quotepath=off diff --name-only "$range" 2>/dev/null)"; then
+    DIFF_RANGE="${DIFF_RANGE:+$DIFF_RANGE }$range"
+    DIFF_FILES="${DIFF_FILES}${files}
 "
+  else  # kept out of DIFF_RANGE: given one range git cannot read, gitleaks 8.30.1 reads none and passes
+    not_scanned "$range"
+    unread=1
+  fi
 done
 
-if [ -z "$DIFF_FILES" ]; then
+if [ -z "$DIFF_RANGE$unread" ]; then
   echo "${GREEN}✓ pre-push: no diff to scan${NC}" >&2
   exit 0
 fi
+case "$DIFF_RANGE" in
+  *"$EMPTY_TREE.."*) echo "${YELLOW}⚠ As far as this clone can tell, the remote has none of the history being pushed — all of it counts as new. If that is wrong, run git fetch first.${NC}" >&2 ;;
+esac
+# Once each: branches share most files, and hook_config.py takes a list over its limit as a hit.
+DIFF_FILES="$(printf '%s' "$DIFF_FILES" | LC_ALL=C sort -u)"
 
 # The scans ship beside this hook. A consumer repo gets here through its .git-hooks-framework
 # symlink and has no core/ of its own, so look beside the hook first, then in the repo's copy.
@@ -111,9 +173,9 @@ else
   echo "${YELLOW}⚠ python3 or scan-remote-url.py unavailable — skipping remote URL scan.${NC}" >&2
 fi
 
-# 1) gitleaks on push range
+# 1) gitleaks on push range (given none, it would read the whole history)
 if command -v gitleaks >/dev/null 2>&1 && [ -f "$ROOT/gitleaks.toml" ]; then
-  if ! gitleaks detect \
+  if [ -n "$DIFF_RANGE" ] && ! gitleaks detect \
       --source "$ROOT" \
       --log-opts="$DIFF_RANGE" \
       --redact -v \
@@ -148,17 +210,20 @@ EXEMPT_GLOBS=(
   ":!*/tests/*"
   ":!*/test/*"
 )
+# The pushed text, not what git is set up to show for it: diff.external, a textconv filter and
+# color.ui=always each hide a secret from the "+" match, and GNU grep in a UTF-8 locale drops a line
+# that holds an invalid byte. ponytail: each range is read on its own, so the first push of N branches
+# reads their shared history N times — upgrade: compare a branch with the ones before it in the push.
+added_lines() {
+  local range
+  for range in $DIFF_RANGE; do
+    git diff --no-ext-diff --no-textconv --no-color "$range" -- "${EXEMPT_GLOBS[@]}" 2>/dev/null || not_scanned "$range"
+  done | LC_ALL=C grep -aE '^\+' | LC_ALL=C sed 's/^+//' || true
+}
 if [ -n "$SCAN_PY" ]; then
-  # Scan the pushed text, not what git is set up to show for it: diff.external, a textconv filter
-  # and color.ui=always each hide a secret from the "+" match below, and GNU grep in a UTF-8 locale
-  # drops a line that holds an invalid byte.
-  DIFF_CONTENT="$(git diff --no-ext-diff --no-textconv --no-color "$DIFF_RANGE" -- "${EXEMPT_GLOBS[@]}" \
-    2>/dev/null | LC_ALL=C grep -aE '^\+' | LC_ALL=C sed 's/^+//' || true)"
-  if [ -n "$DIFF_CONTENT" ]; then
-    if ! echo "$DIFF_CONTENT" | python3 "$SCAN_PY"; then
-      echo "${RED}✗ secret diff scan failed — push blocked.${NC}" >&2
-      fail=15
-    fi
+  if ! added_lines | python3 "$SCAN_PY"; then
+    echo "${RED}✗ secret diff scan failed — push blocked.${NC}" >&2
+    fail=15
   fi
 else
   echo "${YELLOW}⚠ python3 or scan-push-diff.py unavailable — skipping diff scan.${NC}" >&2
