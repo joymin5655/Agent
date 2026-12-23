@@ -141,6 +141,9 @@ READ="$(gitleaks_reads "$W" "feat $KEYED" "clean $CLEAN")"
 [[ "$READ" == *"$KEYED"* && "$READ" == *"$CLEAN"* ]]; check "gitleaks reads the commits of both branches" $?
 gitleaks_reads "$W" "feat $CLEAN" "same $CLEAN" >/dev/null
 [[ "$(wc -w < "$TMP_ROOT/log-opts")" -eq 1 ]]; check "two names for one commit: it is read once" $?
+run_refs "$W" "gone $(printf '%040d' 0)" "clean $CLEAN" "apart $(git -C "$W" commit-tree -m apart "feat^{tree}")"
+[[ $RC -eq 15 && "$ERR" == *"all of it counts as new"* ]]
+check "with a deleted branch and a clean one, a branch that shares nothing with the remote: its fake key blocks" $?
 
 echo
 echo "=== new is what the remote being pushed to does not have ==="
@@ -212,11 +215,26 @@ commit_text "$W" src/old.py "token = \"$FAKE_KEY\""
 commit_text "$W" src/old.py "x = 1"
 unhooked "$W" push -q origin feat:main
 others_push "$TMP_ROOT/moved-on" origin/main
+THEIRS="$(git -C "$TMP_ROOT/moved-on/other" commit-tree -m theirs "main^{tree}")"
+# A branch that W does not follow, and a tag.
+git -C "$TMP_ROOT/moved-on/other" push -q origin "$THEIRS:refs/heads/theirs" "$THEIRS:refs/tags/theirs"
 commit_text "$W" src/app.py "x = 1"
+HERE="$(git -C "$W" rev-parse HEAD)"
+git -C "$W" tag mine
+git -C "$W" config fetch.prune true
+git -C "$W" config fetch.pruneTags true
+# A partial clone gets a commit it does not have when git looks for it (from git 2.44 that can be turned off).
+if git --no-lazy-fetch version >/dev/null 2>&1; then git -C "$W" config remote.origin.promisor true; fi
 REFS="$(git -C "$W" for-each-ref)"
-READ="$(gitleaks_reads "$W" "feat $(git -C "$W" rev-parse HEAD)" 2>&1)"
-[[ "$READ" == "$(git -C "$W" rev-parse HEAD)" && "$REFS" == "$(git -C "$W" for-each-ref)" ]]
-check "a remote that moved on since the last fetch: only the new commit is read, and no ref moves" $?
+READ="$(GIT_TRACE_PACKET="$TMP_ROOT/packets" gitleaks_reads "$W" "feat $HERE" 2>&1)"
+[[ "$READ" == "$HERE" ]]; check "a remote that moved on since the last fetch: only the new commit is read" $?
+[[ "$REFS" == "$(git -C "$W" for-each-ref)" ]]
+check "getting its new tip moves no ref and adds or removes no tag, whatever git fetch is set up to do" $?
+has() { GIT_NO_LAZY_FETCH=1 git -C "$W" cat-file -e "$1" 2>/dev/null; }
+has "$(git -C "$TMP_ROOT/moved-on/other" rev-parse main)" && ! has "$THEIRS"
+check "it gets the branch this clone follows, not the others" $?
+grep -q "have $(git -C "$W" rev-parse origin/main)" "$TMP_ROOT/packets" && ! grep -q "have $HERE" "$TMP_ROOT/packets"
+check "it tells the remote of no commit that the remote never had" $?
 mkdir "$TMP_ROOT/no-fetch"  # a git that cannot fetch
 printf '#!/bin/sh\ncase " $* " in *" fetch "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" \
   > "$TMP_ROOT/no-fetch/git"
@@ -224,8 +242,9 @@ chmod +x "$TMP_ROOT/no-fetch/git"
 LATER="$(git -C "$TMP_ROOT/moved-on/other" commit-tree -m more -p main "main^{tree}")"
 git -C "$TMP_ROOT/moved-on/other" push -q origin "$LATER:refs/heads/main"
 PATH="$TMP_ROOT/no-fetch:$PATH" run_hook "$W"
-[[ $RC -eq 0 && "$ERR" == *"going by the last fetch"* ]]
-check "the same when that tip cannot be fetched: its last fetch is used, and the hook says so" $?
+[[ $RC -eq 0 && "$ERR" == *"all of it counts as new"* ]] \
+  && [[ "$(PATH="$TMP_ROOT/no-fetch:$PATH" gitleaks_reads "$W" "feat $HERE")" == "$(git -C "$W" log --format=%H)" ]]
+check "a new tip that cannot be fetched: everything is read, not only what the last fetch lacks" $?
 W="$(mkrepo moved-off)"; link_hooks "$W"
 commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
 unhooked "$W" push -q origin feat:main
@@ -236,15 +255,18 @@ run_hook "$W"
 # insteadOf: this user reads from a mirror and pushes to the public repository itself.
 W="$(mkrepo mirrored)"; link_hooks "$W"
 commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
-mkdir "$TMP_ROOT/mirrored/mirror" "$TMP_ROOT/mirrored/public"
-bare "$TMP_ROOT/mirrored/mirror/r.git"
-bare "$TMP_ROOT/mirrored/public/r.git"
-unhooked "$W" push -q "$TMP_ROOT/mirrored/mirror/r.git" feat:main
-git -C "$W" remote set-url origin "$TMP_ROOT/mirrored/public/r.git"
-git -C "$W" config "url.$TMP_ROOT/mirrored/mirror/.insteadOf" "$TMP_ROOT/mirrored/public/"
-git -C "$W" config "url.$TMP_ROOT/mirrored/public/.pushInsteadOf" "$TMP_ROOT/mirrored/public/"
+MIRROR="$TMP_ROOT/mirrored/mirror.git"; PUBLIC="$TMP_ROOT/mirrored/public=1.git"
+bare "$MIRROR"
+bare "$PUBLIC"
+unhooked "$W" push -q "$MIRROR" feat:main
+git -C "$W" remote set-url origin "$PUBLIC"
+git -C "$W" config "url.$MIRROR.insteadOf" "$PUBLIC"
+git -C "$W" config "url.$PUBLIC.pushInsteadOf" "$PUBLIC"
 push "$W" origin feat
-rejected; check "a mirror to read from: it is not asked in place of the remote" $?
+rejected && [[ "$PUSH_ERR" != *"going by the last fetch"* ]]
+check "a mirror to read from: the remote is asked, not the mirror, also with a = in its URL" $?
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.file.allow GIT_CONFIG_VALUE_0=never run_hook "$W"
+[[ "$ERR" == *"going by the last fetch"* ]]; check "git settings from the environment stay in force" $?
 
 # git prints a branch name as the remote sends it, newline and all.
 W="$(mkrepo named)"; link_hooks "$W"
@@ -356,7 +378,8 @@ echo
 echo "=== consumer repo: the remote URL is scanned ==="
 W="$(mkrepo url)"; link_hooks "$W"
 commit_text "$W" src/app.py "x = 1"
-git -C "$W" remote set-url origin "https://alice:${FAKE_TOKEN}@127.0.0.1:9/o/r.git"  # nothing listens there
+# Nothing listens there. "==" is how base64 ends; git -c takes the first "=" for the end of a setting's name.
+git -C "$W" remote set-url origin "https://alice:${FAKE_TOKEN}==@127.0.0.1:9/o/r.git"
 run_hook "$W"
 [[ $RC -eq 1 && "$ERR" == *"remote URL embeds a credential"* ]]
 check "credential in the remote URL blocks (exit 1)" $?

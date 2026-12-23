@@ -44,7 +44,7 @@ fi
 
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || exit 0
 REMOTE="${1:-origin}"
-REMOTE_AT="${2:-$REMOTE}"  # git passes the URL it pushes to
+REMOTE_AT="${2:-$(git remote get-url --push "$REMOTE" 2>/dev/null || echo "$REMOTE")}"  # git passes the URL it pushes to
 fail=0
 
 RISK_DATA_PATTERN="${AGENT_RISK_DATA_PATTERN:-^.*/migrations/.*\.sql$}"
@@ -56,23 +56,42 @@ RISK_DEPLOY_PATTERN="${AGENT_RISK_DEPLOY_PATTERN:-^.*/functions/.*/index\.ts$}"
 # public, and what only the old one had would go out unscanned.
 REMOTE_HAS=""
 asked=""
-at_remote() { git -c "url.$REMOTE_AT.insteadOf=$REMOTE_AT" "$@"; }  # git has rewritten this URL once
+# git applies insteadOf to every URL it is given, and it has done that to this one. So git gets a
+# stand-in, and one rule that turns it into the URL. The rule goes in through the environment (git
+# 2.31): `git -c` would cut it at the first "=" in the URL and print the piece, password and all.
+STAND_IN="the-remote-of-this-push"
+at_remote() (
+  n="${GIT_CONFIG_COUNT:-0}"
+  export GIT_CONFIG_COUNT="$((n + 1))" "GIT_CONFIG_KEY_$n=url.$REMOTE_AT.insteadOf" "GIT_CONFIG_VALUE_$n=$STAND_IN"
+  exec git "$@"
+)
+which_are_here() { GIT_NO_LAZY_FETCH=1 git cat-file --batch-check; }  # a partial clone would get the others
 ask_remote() {
-  local tips new
+  local listed new
   [ -z "$asked" ] || return 0  # once per push
   asked=1
-  # Only hashes count: the remote can name a branch "x<newline>HEAD". A tip this clone does not have
-  # is fetched, and no ref moves: without it, a branch that others have pushed to since the last
-  # fetch would look like one that shares nothing with what is being pushed.
-  if tips="$(at_remote ls-remote --heads -- "$REMOTE_AT" </dev/null | cut -f1 | sed -nE '/^[0-9a-f]{40,}$/p')" \
-    && new="$(printf '%s\n' "$tips" | git cat-file --batch-check | sed -n 's/ missing$//p')" \
-    && { [ -z "$new" ] || printf '%s\n' "$new" | at_remote fetch -q --no-tags --no-write-fetch-head \
-      --no-recurse-submodules --no-auto-maintenance --stdin -- "$REMOTE_AT"; }; then
-    REMOTE_HAS="$tips"
-  else
+  # Only lines that start with a hash: the remote can name a branch "x<newline>HEAD".
+  if ! listed="$(at_remote ls-remote --heads -- "$STAND_IN" </dev/null | LC_ALL=C sed -nE $'/^[0-9a-f]{40,}\t/p')"; then
     echo "${YELLOW}⚠ This remote does not say what it has — going by the last fetch of it. If it was rewound or is another repository since, part of this push is NOT scanned.${NC}" >&2
     REMOTE_HAS="$(git for-each-ref --format='%(objectname)' "refs/remotes/$REMOTE/")"
+    return 0
   fi
+  # A branch that this clone follows and that has moved on since the last fetch: get its new tip, or it
+  # would look like one that shares nothing with what is being pushed. No ref moves, and the only commits
+  # named to the remote are those of its remote-tracking refs. Any other tip this clone does not have is
+  # left out (a shallow or single-branch clone would get whole histories): that scans more, not less.
+  new="$(REFS="refs/remotes/$REMOTE/" LC_ALL=C awk -F'\t' '
+      NR == FNR { follows["refs/heads/" substr($0, length(ENVIRON["REFS"]) + 1)]; next }
+      $2 in follows { print $1 }' \
+      <(git for-each-ref --format='%(refname)' "refs/remotes/$REMOTE/") <(printf '%s\n' "$listed") \
+    | which_are_here | sed -n 's/ missing$//p')"
+  if [ -n "$new" ]; then
+    echo "pre-push: this remote has moved on since the last fetch — getting that to compare with (no ref moves)" >&2
+    printf '%s\n' "$new" | at_remote fetch -q --no-tags --no-prune-tags --no-write-fetch-head \
+      --no-recurse-submodules --no-auto-maintenance --negotiation-tip="refs/remotes/$REMOTE/*" \
+      --stdin -- "$STAND_IN" || true
+  fi
+  REMOTE_HAS="$(printf '%s\n' "$listed" | LC_ALL=C cut -f1 | which_are_here | sed -n 's/ commit .*//p')"
 }
 
 not_scanned() { # not_scanned <range>
@@ -121,7 +140,7 @@ if [ -z "$DIFF_RANGE$unread" ]; then
   exit 0
 fi
 case "$DIFF_RANGE" in
-  *"$EMPTY_TREE.."*) echo "${YELLOW}⚠ This remote has none of the history being pushed — all of it counts as new.${NC}" >&2 ;;
+  *"$EMPTY_TREE.."*) echo "${YELLOW}⚠ As far as this clone can tell, the remote has none of the history being pushed — all of it counts as new. If that is wrong, run git fetch first.${NC}" >&2 ;;
 esac
 # Once each: branches share most files, and hook_config.py takes a list over its limit as a hit.
 DIFF_FILES="$(printf '%s' "$DIFF_FILES" | LC_ALL=C sort -u)"
