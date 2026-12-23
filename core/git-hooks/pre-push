@@ -33,11 +33,11 @@
 set -euo pipefail
 
 if [ -t 2 ]; then
-  RED='\033[0;31m'
-  YELLOW='\033[0;33m'
-  GREEN='\033[0;32m'
-  BLUE='\033[0;34m'
-  NC='\033[0m'
+  RED=$'\033[0;31m'
+  YELLOW=$'\033[0;33m'
+  GREEN=$'\033[0;32m'
+  BLUE=$'\033[0;34m'
+  NC=$'\033[0m'
 else
   RED=''; YELLOW=''; GREEN=''; BLUE=''; NC=''
 fi
@@ -49,21 +49,29 @@ fail=0
 RISK_DATA_PATTERN="${AGENT_RISK_DATA_PATTERN:-^.*/migrations/.*\.sql$}"
 RISK_DEPLOY_PATTERN="${AGENT_RISK_DEPLOY_PATTERN:-^.*/functions/.*/index\.ts$}"
 
+# What the remote being pushed to already has, to compare a pushed ref with: the ref's own remote
+# commit, else that remote's default branch, else nothing (its first push): the empty tree, so that
+# all of it counts as new. Another remote's branches say nothing about this one, which may be public.
+scan_base() { # scan_base <remote sha> -> a commit, or the empty tree
+  local base
+  for base in "$1" "refs/remotes/$REMOTE/main" "refs/remotes/$REMOTE/HEAD"; do
+    if git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then printf '%s\n' "$base"; return 0; fi
+  done
+  echo "${YELLOW}⚠ No main or HEAD of this remote is known here — scanning everything this pushes (after a git fetch, only what is new).${NC}" >&2
+  git hash-object -t tree /dev/null
+}
+
 # stdin (git pre-push):  <local_ref> <local_sha> <remote_ref> <remote_sha>  (one line per branch)
 DIFF_FILES=""
-DIFF_RANGE=""
+DIFF_RANGE=""  # every pushed ref's range, separated by spaces
 ZERO=0000000000000000000000000000000000000000
 while read -r _ local_sha _ remote_sha; do
   [ -z "${local_sha:-}" ] && continue
   if [ "$local_sha" = "$ZERO" ]; then
     continue  # branch delete
   fi
-  if [ "$remote_sha" = "$ZERO" ]; then
-    range="origin/main..$local_sha"  # new branch — diff against main
-  else
-    range="$remote_sha..$local_sha"
-  fi
-  DIFF_RANGE="$range"
+  range="$(scan_base "$remote_sha")..$local_sha"
+  DIFF_RANGE="${DIFF_RANGE:+$DIFF_RANGE }$range"
   # core.quotepath=off: by default git renders a non-ASCII path as a double-quoted, octal-escaped
   # string ("db/migrations/\355...sql"), which no built-in risk pattern or hook_config matcher
   # recognises, so a risk-area file with a non-ASCII name slips the scan. Off prints the real UTF-8
@@ -152,8 +160,9 @@ if [ -n "$SCAN_PY" ]; then
   # Scan the pushed text, not what git is set up to show for it: diff.external, a textconv filter
   # and color.ui=always each hide a secret from the "+" match below, and GNU grep in a UTF-8 locale
   # drops a line that holds an invalid byte.
-  DIFF_CONTENT="$(git diff --no-ext-diff --no-textconv --no-color "$DIFF_RANGE" -- "${EXEMPT_GLOBS[@]}" \
-    2>/dev/null | LC_ALL=C grep -aE '^\+' | LC_ALL=C sed 's/^+//' || true)"
+  DIFF_CONTENT="$(for range in $DIFF_RANGE; do
+      git diff --no-ext-diff --no-textconv --no-color "$range" -- "${EXEMPT_GLOBS[@]}" 2>/dev/null
+    done | LC_ALL=C grep -aE '^\+' | LC_ALL=C sed 's/^+//' || true)"
   if [ -n "$DIFF_CONTENT" ]; then
     if ! echo "$DIFF_CONTENT" | python3 "$SCAN_PY"; then
       echo "${RED}✗ secret diff scan failed — push blocked.${NC}" >&2

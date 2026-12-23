@@ -58,6 +58,15 @@ run_hook() { # run_hook <work> [hooks dir] -> RC / ERR
   ERR="$(cd "$1" && printf 'refs/heads/feat %s refs/heads/feat %040d\n' "$sha" 0 \
     | "${2:-.git-hooks-framework}/pre-push" origin 2>&1 >/dev/null)"; RC=$?
 }
+run_refs() { # run_refs <work> "<branch> <local sha> [remote sha]"... -> RC / ERR
+  local work="$1" spec branch sha remote lines=""
+  shift
+  for spec in "$@"; do
+    read -r branch sha remote <<< "$spec"
+    lines+="refs/heads/$branch $sha refs/heads/$branch ${remote:-$(printf '%040d' 0)}"$'\n'
+  done
+  ERR="$(cd "$work" && printf '%s' "$lines" | .git-hooks-framework/pre-push origin 2>&1 >/dev/null)"; RC=$?
+}
 none_skipped() { [[ "$ERR" != *"skipping diff scan"* && "$ERR" != *"skipping remote URL scan"* ]]; }
 
 echo "=== consumer repo (symlinked hooks, no core/): the pushed diff is scanned ==="
@@ -103,6 +112,106 @@ commit_text "$W" src/app.py "token = \"$FAKE_KEY\"  # caf"$'\351'
 # A UTF-8 locale (GNU grep drops such a line as binary) and a strict stdin (python raises).
 LC_ALL=C.UTF-8 PYTHONUTF8=0 PYTHONIOENCODING=utf-8:strict run_hook "$W"
 [[ $RC -eq 15 ]]; check "fake key on a line with a Latin-1 byte still blocks (exit 15)" $?
+
+echo
+echo "=== every branch of one push is scanned, not the last one only ==="
+mkdir "$TMP_ROOT/gl"  # a gitleaks that only writes down the git log options it was given
+printf '#!/bin/sh\nfor a; do case "$a" in --log-opts=*) echo "${a#--log-opts=}" > "$LOG_OPTS" ;; esac; done\n' \
+  > "$TMP_ROOT/gl/gitleaks"
+chmod +x "$TMP_ROOT/gl/gitleaks"
+gitleaks_reads() { # gitleaks_reads <work> <refs as for run_refs>... -> the commits gitleaks would read
+  : > "$1/gitleaks.toml"
+  PATH="$TMP_ROOT/gl:$PATH" LOG_OPTS="$TMP_ROOT/log-opts" run_refs "$@"
+  # shellcheck disable=SC2046  # one option per word, the way gitleaks splits them
+  git -C "$1" log --format=%H $(cat "$TMP_ROOT/log-opts")
+}
+W="$(mkrepo two)"; link_hooks "$W"
+commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
+git -C "$W" checkout -q -b clean main
+commit_text "$W" src/other.py "x = 1"
+KEYED="$(git -C "$W" rev-parse feat)"; CLEAN="$(git -C "$W" rev-parse clean)"
+run_refs "$W" "feat $KEYED" "clean $CLEAN"
+[[ $RC -eq 15 ]]; check "fake key on the first of two branches blocks (exit 15)" $?
+run_refs "$W" "clean $CLEAN" "feat $KEYED"
+[[ $RC -eq 15 ]]; check "fake key on the last of two branches blocks (exit 15)" $?
+READ="$(gitleaks_reads "$W" "feat $KEYED" "clean $CLEAN")"
+[[ "$READ" == *"$KEYED"* && "$READ" == *"$CLEAN"* ]]; check "gitleaks reads the commits of both branches" $?
+
+echo
+echo "=== a push with nothing of its own to compare with is still scanned ==="
+unpushed() { # unpushed <name> <text> -> work tree with two commits on main and an empty remote
+  local w="$TMP_ROOT/$1/work"
+  git init -q --bare -b main "$TMP_ROOT/$1/remote.git"
+  git init -q -b main "$w"
+  git -C "$w" config user.email t@example.com
+  git -C "$w" config user.name t
+  git -C "$w" remote add origin "$TMP_ROOT/$1/remote.git"
+  link_hooks "$w"
+  commit_text "$w" src/app.py "$2"
+  commit_text "$w" README.md base
+  echo "$w"
+}
+W="$(unpushed first-key "token = \"$FAKE_KEY\"")"
+PUSH_ERR="$(git -C "$W" push -q origin main 2>&1)"; PUSH_RC=$?
+[[ $PUSH_RC -ne 0 && "$PUSH_ERR" == *"secret patterns detected"* ]] \
+  && ! git -C "$TMP_ROOT/first-key/remote.git" rev-parse -q --verify main >/dev/null
+check "first push of a repo: a fake key in it is rejected and nothing reaches the remote" $?
+[[ "$(gitleaks_reads "$W" "main $(git -C "$W" rev-parse main)")" == "$(git -C "$W" log --format=%H main)" ]]
+check "first push of a repo: gitleaks reads every commit" $?
+W="$(unpushed first-clean "x = 1")"
+PUSH_ERR="$(git -C "$W" push -q origin main 2>&1)"; PUSH_RC=$?
+[[ $PUSH_RC -eq 0 && "$PUSH_ERR" == *"scanning everything"*"pre-push checks passed"* ]] \
+  && git -C "$TMP_ROOT/first-clean/remote.git" rev-parse -q --verify main >/dev/null
+check "first push of a clean repo goes through" $?
+W="$(mkrepo second)"; link_hooks "$W"
+commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
+git -C "$W" update-ref refs/remotes/origin/main HEAD  # origin has the key; the new remote has nothing
+git init -q --bare "$TMP_ROOT/second/public.git"
+git -C "$W" remote add public "$TMP_ROOT/second/public.git"
+PUSH_ERR="$(git -C "$W" push -q public feat 2>&1)"; PUSH_RC=$?
+[[ $PUSH_RC -ne 0 && "$PUSH_ERR" == *"secret patterns detected"* ]]
+check "first push to a second remote: what only origin has is scanned too" $?
+
+# A fake key that is already on the remote's default branch: only a push that adds one may block.
+for base in main trunk; do
+  W="$(mkrepo "on-$base")"; link_hooks "$W"
+  commit_text "$W" src/old.py "token = \"$FAKE_KEY\""
+  git -C "$W" update-ref "refs/remotes/origin/$base" HEAD
+  if [[ $base == trunk ]]; then
+    git -C "$W" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
+    git -C "$W" update-ref -d refs/remotes/origin/main
+  fi
+  commit_text "$W" src/app.py "x = 1"
+  run_hook "$W"
+  [[ $RC -eq 0 && "$ERR" != *"NOT scanned"* ]]
+  check "default branch $base: a new branch is compared with it, not scanned as a whole" $?
+  HERE="$(git -C "$W" rev-parse HEAD)"
+  run_refs "$W" "feat $HERE $(printf '%040d' 1)"
+  [[ $RC -eq 0 && "$ERR" != *"NOT scanned"* ]]
+  check "default branch $base: so is a branch whose remote commit this clone does not have" $?
+  commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
+  run_hook "$W"
+  [[ $RC -eq 15 ]]; check "default branch $base: a fake key the new branch adds blocks (exit 15)" $?
+done
+KEYED="$(git -C "$W" rev-parse HEAD)"
+commit_text "$W" src/other.py "x = 1"
+run_refs "$W" "feat $(git -C "$W" rev-parse HEAD) $KEYED"
+[[ $RC -eq 0 && "$ERR" != *"NOT scanned"* ]]
+check "a branch the remote already has: only what the push adds is scanned" $?
+
+echo
+echo "=== on a terminal the colours are escape codes ==="
+# A pty stands in for the terminal; the newline keeps the read from waiting on a silent hook.
+TTY_ERR="$(python3 -c '
+import os, pty, subprocess, sys
+master, slave = pty.openpty()
+subprocess.run([".git-hooks-framework/pre-push", "origin"], cwd=sys.argv[1],
+               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=slave)
+os.write(slave, b"\n")
+print(ascii(os.read(master, 65536)))
+' "$W")"
+[[ "$TTY_ERR" == *'\x1b[0;32m'* && "$TTY_ERR" != *'\\033'* ]]
+check "the hook prints the escape character, not a backslash and three digits" $?
 
 echo
 echo "=== scan-push-diff.py shows at most four characters of a matched value ==="
@@ -159,11 +268,14 @@ chmod +x "$TMP_ROOT/bin/python3"
 PATH="$TMP_ROOT/bin:$PATH" run_hook "$W"
 [[ $RC -eq 0 && "$ERR" == *"skipping diff scan"* && "$ERR" == *"skipping remote URL scan"* ]]
 check "python3 on PATH that cannot start counts as missing, not as a finding" $?
-[[ "$ERR" != *"NOT scanned"* ]]; check "(control) origin/main exists: the push was compared" $?
-git -C "$W" update-ref -d refs/remotes/origin/main
-run_hook "$W"
-[[ $RC -eq 0 && "$ERR" == *"origin/main.."*"NOT scanned"* ]]
-check "new branch, no origin/main to compare with: the hook says it was not scanned" $?
+[[ "$ERR" != *"NOT scanned"* ]]; check "(control) a commit git can read was compared" $?
+run_refs "$W" "feat $(printf '%040d' 7)"
+[[ $RC -eq 0 && "$ERR" == *"NOT scanned"* ]]
+check "a commit git cannot read: the hook says it was not scanned" $?
+commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
+run_refs "$W" "gone $(printf '%040d' 7)" "feat $(git -C "$W" rev-parse HEAD)"
+[[ $RC -eq 15 && "$ERR" == *"NOT scanned"* ]]
+check "a commit git cannot read does not hide the next branch: its fake key blocks" $?
 
 echo
 echo "=== Results: $PASS passed, $FAIL failed ==="
