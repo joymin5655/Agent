@@ -67,9 +67,16 @@ SECRET_PATTERNS = [
 ]
 
 
+def mask(text: str) -> str:
+    """Cut every value-like run to four characters: this goes to terminals and AI transcripts."""
+    return re.sub(r"[A-Za-z0-9_\-.]{20,}", lambda m: m.group(0)[:4] + "***", text)
+
+
 def main() -> int:
     try:
-        diff_content = sys.stdin.read()
+        # Bytes, not text: one byte that is not UTF-8 would make a strict read raise, and the
+        # handler below would let the whole push through unscanned.
+        diff_content = sys.stdin.buffer.read().decode("utf-8", "replace")
     except Exception:
         return 0  # silent fail — CI Layer 2 backs up
 
@@ -80,7 +87,7 @@ def main() -> int:
     for pattern, label in SECRET_PATTERNS:
         match = re.search(pattern, diff_content)
         if match:
-            snippet = match.group(0)
+            snippet = mask(match.group(0))
             if len(snippet) > 80:
                 snippet = snippet[:77] + "..."
             findings.append((label, snippet))

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `pre-push` in a repo that does not vendor `core/` (the `.git-hooks-framework` symlink that
+  `setup.sh --project` makes): the pushed-diff secret scan and the remote-URL credential scan looked
+  for their scripts under the pushed repo and never ran there, the second without a word. Both are
+  now found beside the hook, and each says so when its script or `python3` is missing. A push they
+  were documented to stop is therefore stopped in such a repo too (exit 15 and 1).
+- `pre-push` pushed-diff scan: it no longer passes unscanned when the diff holds a byte that is not
+  UTF-8, or when the user sets `diff.external` or `color.ui=always`. A hit now shows at most four
+  characters of the matched value; it used to print up to 80, which for most keys is all of it.
+
 ## [0.16.3] - 2026-12-16
 
 ### Added
