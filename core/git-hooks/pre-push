@@ -50,22 +50,29 @@ fail=0
 RISK_DATA_PATTERN="${AGENT_RISK_DATA_PATTERN:-^.*/migrations/.*\.sql$}"
 RISK_DEPLOY_PATTERN="${AGENT_RISK_DEPLOY_PATTERN:-^.*/functions/.*/index\.ts$}"
 
-# What the remote being pushed to has: the commits known here of the branches it lists right now.
-# Its remote-tracking refs will not do: they are from the last fetch. Since then the remote may have
-# been rewound or emptied, or `git remote set-url` may have made it another repository, one that is
+# What the remote being pushed to has: the tips of the branches it lists right now. Its
+# remote-tracking refs will not do: they are from the last fetch. Since then the remote may have been
+# rewound or emptied, or `git remote set-url` may have made it another repository, one that is
 # public, and what only the old one had would go out unscanned.
 REMOTE_HAS=""
 asked=""
+at_remote() { git -c "url.$REMOTE_AT.insteadOf=$REMOTE_AT" "$@"; }  # git has rewritten this URL once
 ask_remote() {
-  local heads
+  local tips new
   [ -z "$asked" ] || return 0  # once per push
   asked=1
-  if ! heads="$(GIT_TERMINAL_PROMPT=0 git ls-remote --heads -- "$REMOTE_AT" </dev/null 2>/dev/null)"; then
-    echo "${YELLOW}⚠ This remote does not say what it has — comparing with the last fetch of it, which may be out of date.${NC}" >&2
-    heads="$(git for-each-ref --format='%(objectname)' "refs/remotes/$REMOTE/")"
+  # Only hashes count: the remote can name a branch "x<newline>HEAD". A tip this clone does not have
+  # is fetched, and no ref moves: without it, a branch that others have pushed to since the last
+  # fetch would look like one that shares nothing with what is being pushed.
+  if tips="$(at_remote ls-remote --heads -- "$REMOTE_AT" </dev/null | cut -f1 | sed -nE '/^[0-9a-f]{40,}$/p')" \
+    && new="$(printf '%s\n' "$tips" | git cat-file --batch-check | sed -n 's/ missing$//p')" \
+    && { [ -z "$new" ] || printf '%s\n' "$new" | at_remote fetch -q --no-tags --no-write-fetch-head \
+      --no-recurse-submodules --no-auto-maintenance --stdin -- "$REMOTE_AT"; }; then
+    REMOTE_HAS="$tips"
+  else
+    echo "${YELLOW}⚠ This remote does not say what it has — going by the last fetch of it. If it was rewound or is another repository since, part of this push is NOT scanned.${NC}" >&2
+    REMOTE_HAS="$(git for-each-ref --format='%(objectname)' "refs/remotes/$REMOTE/")"
   fi
-  REMOTE_HAS="$(printf '%s\n' "$heads" | cut -f1 \
-    | git cat-file --batch-check='%(objectname) %(objecttype)' | sed -n 's/ commit$//p')"
 }
 
 not_scanned() { # not_scanned <range>
@@ -75,8 +82,9 @@ not_scanned() { # not_scanned <range>
 # stdin (git pre-push):  <local_ref> <local_sha> <remote_ref> <remote_sha>  (one line per branch)
 DIFF_FILES=""
 DIFF_RANGE=""  # every pushed ref's range, separated by spaces
+unread=""
 EMPTY_TREE="$(git hash-object -t tree /dev/null)"
-while IFS= read -r line; do
+while IFS= read -r line || [ -n "$line" ]; do  # a wrapper may hand over the last line without its newline
   # Taken from the end: the local ref is what the user typed, and that can hold spaces (":/fix typo").
   remote_sha="${line##* }"; line="${line% * *}"; local_sha="${line##* }"
   case "$local_sha" in *[!0]*) ;; *) continue ;; esac  # branch delete: all zeros, 40 or (SHA-256) 64
@@ -102,12 +110,13 @@ while IFS= read -r line; do
     DIFF_RANGE="${DIFF_RANGE:+$DIFF_RANGE }$range"
     DIFF_FILES="${DIFF_FILES}${files}
 "
-  else  # kept out of DIFF_RANGE: given one range git cannot read, gitleaks reads none and passes
+  else  # kept out of DIFF_RANGE: given one range git cannot read, gitleaks 8.30.1 reads none and passes
     not_scanned "$range"
+    unread=1
   fi
 done
 
-if [ -z "$DIFF_RANGE" ]; then
+if [ -z "$DIFF_RANGE$unread" ]; then
   echo "${GREEN}✓ pre-push: no diff to scan${NC}" >&2
   exit 0
 fi
@@ -145,9 +154,9 @@ else
   echo "${YELLOW}⚠ python3 or scan-remote-url.py unavailable — skipping remote URL scan.${NC}" >&2
 fi
 
-# 1) gitleaks on push range
+# 1) gitleaks on push range (given none, it would read the whole history)
 if command -v gitleaks >/dev/null 2>&1 && [ -f "$ROOT/gitleaks.toml" ]; then
-  if ! gitleaks detect \
+  if [ -n "$DIFF_RANGE" ] && ! gitleaks detect \
       --source "$ROOT" \
       --log-opts="$DIFF_RANGE" \
       --redact -v \

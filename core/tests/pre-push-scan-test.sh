@@ -198,6 +198,64 @@ commit_text "$W" src/app.py "x = 1"
 [[ "$(gitleaks_reads "$W" "feat $(git -C "$W" rev-parse HEAD)")" == *"$TAKEN_OFF"* ]]
 check "a commit that was taken off the remote is new again" $?
 
+# Somebody else has pushed since the last fetch, so the remote's only tip is not in this clone.
+others_push() { # others_push <repo dir> <commit> -> the remote's main is now a new commit on top of it
+  git clone -q "$1/remote.git" "$1/other"
+  git -C "$1/other" config user.email o@example.com
+  git -C "$1/other" config user.name o
+  git -C "$1/other" reset -q --hard "$2"
+  commit_text "$1/other" src/theirs.py "y = 1"
+  git -C "$1/other" push -q --force origin main
+}
+W="$(mkrepo moved-on)"; link_hooks "$W"
+commit_text "$W" src/old.py "token = \"$FAKE_KEY\""
+commit_text "$W" src/old.py "x = 1"
+unhooked "$W" push -q origin feat:main
+others_push "$TMP_ROOT/moved-on" origin/main
+commit_text "$W" src/app.py "x = 1"
+REFS="$(git -C "$W" for-each-ref)"
+READ="$(gitleaks_reads "$W" "feat $(git -C "$W" rev-parse HEAD)" 2>&1)"
+[[ "$READ" == "$(git -C "$W" rev-parse HEAD)" && "$REFS" == "$(git -C "$W" for-each-ref)" ]]
+check "a remote that moved on since the last fetch: only the new commit is read, and no ref moves" $?
+mkdir "$TMP_ROOT/no-fetch"  # a git that cannot fetch
+printf '#!/bin/sh\ncase " $* " in *" fetch "*) exit 1 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" \
+  > "$TMP_ROOT/no-fetch/git"
+chmod +x "$TMP_ROOT/no-fetch/git"
+LATER="$(git -C "$TMP_ROOT/moved-on/other" commit-tree -m more -p main "main^{tree}")"
+git -C "$TMP_ROOT/moved-on/other" push -q origin "$LATER:refs/heads/main"
+PATH="$TMP_ROOT/no-fetch:$PATH" run_hook "$W"
+[[ $RC -eq 0 && "$ERR" == *"going by the last fetch"* ]]
+check "the same when that tip cannot be fetched: its last fetch is used, and the hook says so" $?
+W="$(mkrepo moved-off)"; link_hooks "$W"
+commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
+unhooked "$W" push -q origin feat:main
+others_push "$TMP_ROOT/moved-off" "origin/main^"
+run_hook "$W"
+[[ $RC -eq 15 ]]; check "a commit taken off a remote that has moved on since: its fake key blocks" $?
+
+# insteadOf: this user reads from a mirror and pushes to the public repository itself.
+W="$(mkrepo mirrored)"; link_hooks "$W"
+commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
+mkdir "$TMP_ROOT/mirrored/mirror" "$TMP_ROOT/mirrored/public"
+bare "$TMP_ROOT/mirrored/mirror/r.git"
+bare "$TMP_ROOT/mirrored/public/r.git"
+unhooked "$W" push -q "$TMP_ROOT/mirrored/mirror/r.git" feat:main
+git -C "$W" remote set-url origin "$TMP_ROOT/mirrored/public/r.git"
+git -C "$W" config "url.$TMP_ROOT/mirrored/mirror/.insteadOf" "$TMP_ROOT/mirrored/public/"
+git -C "$W" config "url.$TMP_ROOT/mirrored/public/.pushInsteadOf" "$TMP_ROOT/mirrored/public/"
+push "$W" origin feat
+rejected; check "a mirror to read from: it is not asked in place of the remote" $?
+
+# git prints a branch name as the remote sends it, newline and all.
+W="$(mkrepo named)"; link_hooks "$W"
+commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
+mkdir "$TMP_ROOT/liar"
+printf '#!/bin/sh\ncase " $* " in *" ls-remote "*) printf "%s\\trefs/heads/x\\nHEAD\\n"; exit ;; esac\nexec "%s" "$@"\n' \
+  "$(git -C "$W" rev-parse main)" "$(command -v git)" > "$TMP_ROOT/liar/git"
+chmod +x "$TMP_ROOT/liar/git"
+PATH="$TMP_ROOT/liar:$PATH" run_hook "$W"
+[[ $RC -eq 15 ]]; check "a remote with a branch called x<newline>HEAD: what it does not have is scanned" $?
+
 # A fake key that is already on the remote's only branch: only a push that adds one may block.
 for base in main trunk; do
   W="$(mkrepo "on-$base")"; link_hooks "$W"
@@ -240,8 +298,8 @@ unhooked "$W" push -q origin feat:main
 commit_text "$W" src/app.py "x = 1"
 git -C "$W" remote set-url origin "$TMP_ROOT/silent/gone.git"
 run_hook "$W"
-[[ $RC -eq 0 && "$ERR" == *"comparing with the last fetch"* ]]
-check "a remote that does not answer: compared with its last fetch, and the hook says so" $?
+[[ $RC -eq 0 && "$ERR" == *"going by the last fetch"*"NOT scanned"* ]]
+check "a remote that does not answer: its last fetch is used, and the hook says what that can miss" $?
 
 echo
 echo "=== what git hands the hook ==="
@@ -254,6 +312,9 @@ HERE="$(git -C "$W" rev-parse HEAD)"
 ERR="$(cd "$W" && printf ':/fix typo %s refs/heads/x %040d\n' "$HERE" 0 \
   | .git-hooks-framework/pre-push origin 2>&1 >/dev/null)"; RC=$?
 [[ $RC -eq 15 ]]; check "a local ref with spaces in it does not shift the commit: its fake key blocks" $?
+ERR="$(cd "$W" && printf 'refs/heads/x %s refs/heads/x %040d' "$HERE" 0 \
+  | .git-hooks-framework/pre-push origin 2>&1 >/dev/null)"; RC=$?
+[[ $RC -eq 15 ]]; check "a last line without its newline is read too: its fake key blocks" $?
 # 10,001 files on each of two branches. hook_config.py takes more than 20,000 names as a hit.
 W="$(mkrepo many)"; link_hooks "$W"
 mkdir -p "$W/.agent"
@@ -295,12 +356,15 @@ echo
 echo "=== consumer repo: the remote URL is scanned ==="
 W="$(mkrepo url)"; link_hooks "$W"
 commit_text "$W" src/app.py "x = 1"
-git -C "$W" remote set-url origin "https://alice:${FAKE_TOKEN}@example.invalid/o/r.git"
+git -C "$W" remote set-url origin "https://alice:${FAKE_TOKEN}@127.0.0.1:9/o/r.git"  # nothing listens there
 run_hook "$W"
 [[ $RC -eq 1 && "$ERR" == *"remote URL embeds a credential"* ]]
 check "credential in the remote URL blocks (exit 1)" $?
-[[ "$ERR" == *"***@example.invalid"* && "$ERR" != *"$FAKE_TOKEN"* ]]
-check "the credential is redacted in the output" $?
+[[ "$ERR" == *"***@127.0.0.1"* && "$ERR" != *"$FAKE_TOKEN"* ]]
+check "the credential is redacted in the output, git's own message included" $?
+run_refs "$W" "gone $(printf '%040d' 7)"
+[[ $RC -eq 1 && "$ERR" == *"NOT scanned"*"remote URL embeds a credential"* ]]
+check "it blocks too when git can read nothing of the push" $?
 
 echo
 echo "=== which copy runs ==="
@@ -345,6 +409,10 @@ check "a commit git cannot read does not hide the next branch: its fake key bloc
 HERE="$(git -C "$W" rev-parse HEAD)"
 [[ "$(gitleaks_reads "$W" "gone $(printf '%040d' 7)" "feat $HERE" 2>/dev/null)" == *"$HERE"* ]]
 check "nor does it hide the next branch from gitleaks, which reads nothing when one range fails" $?
+rm "$TMP_ROOT/log-opts"
+PATH="$TMP_ROOT/gl:$PATH" LOG_OPTS="$TMP_ROOT/log-opts" run_refs "$W" "gone $(printf '%040d' 7)"
+[[ $RC -eq 0 && ! -e "$TMP_ROOT/log-opts" ]]
+check "with no range to read, gitleaks is not run: it would take that for the whole history" $?
 
 echo
 echo "=== Results: $PASS passed, $FAIL failed ==="

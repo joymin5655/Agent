@@ -20,14 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default branch, the first push of a repo) nothing was scanned and the hook reported a pass, and a
   first push to a second remote skipped everything `origin` already had. A new or rewritten branch is
   now compared with the branches that the remote being pushed to has at that moment: the hook asks it
-  (`git ls-remote`, once per push) and does not go by the last fetch, which can be of a remote that
-  was since rewound or replaced by a new URL. Where the two share no history, the hook says so and
-  scans everything the push sends. If the remote does not answer, it warns and goes by the last fetch.
+  (`git ls-remote`, once per push), fetches the tips this clone does not have yet without moving any
+  ref, and does not go by the last fetch, which can be of a remote that was since rewound or replaced
+  by a new URL. Where the two share no history, the hook says so and scans everything the push sends.
+  If the remote does not answer, it goes by the last fetch and warns that this can miss something.
 - `pre-push` names a range that git cannot read as not scanned, and leaves it out of what gitleaks is
-  given: with one such range gitleaks reads no commit at all and passes. A local ref with a space in
-  it (`git push origin ":/fix typo:refs/heads/topic"`) is scanned; it was taken for such a range.
-- `pre-push` risk-area check: a file that several pushed branches change counts once. Large pushes
-  went over the limit of `hook_config.py` and were taken for a hit on every declared area.
+  given: with one such range gitleaks (8.30.1) reads no commit at all and passes. A local ref with a
+  space in it (`git push origin ":/fix typo:refs/heads/topic"`) is scanned; it was taken for such a
+  range.
+- `pre-push` risk-area check: a file that several pushed branches change counts once. Counted once per
+  branch, a few large branches together went over the limit of `hook_config.py`, which is taken for a
+  hit on every declared area.
 - `pre-push` messages on a terminal are in colour; they showed the escape codes as text.
 - `pre-push` pushed-diff scan: it no longer passes unscanned when the diff holds a byte that is not
   UTF-8, or when git is set up to show something else than the pushed text (`diff.external`, a
