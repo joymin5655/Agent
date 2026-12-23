@@ -5,9 +5,12 @@
 #
 # setup.sh --project gives such a repo a .git-hooks-framework symlink to core/git-hooks, so the
 # scans have to be found beside the hook, not under the root of the repo being pushed. Every case
-# builds a throwaway repo and feeds the hook the stdin line git would; one case is a real push to
-# a local bare remote. No network. Fake keys are assembled at run time so that this file carries
-# no secret literal.
+# builds a throwaway repo and either feeds the hook the stdin lines git would or really pushes to a
+# local bare remote. No network. Fake keys are assembled at run time so that this file carries no
+# secret literal.
+#
+# What the scans read is tested here too: every ref of the push, each compared with what the remote
+# being pushed to has.
 #
 # Usage: bash core/tests/pre-push-scan-test.sh
 set -u
@@ -136,12 +139,18 @@ run_refs "$W" "clean $CLEAN" "feat $KEYED"
 [[ $RC -eq 15 ]]; check "fake key on the last of two branches blocks (exit 15)" $?
 READ="$(gitleaks_reads "$W" "feat $KEYED" "clean $CLEAN")"
 [[ "$READ" == *"$KEYED"* && "$READ" == *"$CLEAN"* ]]; check "gitleaks reads the commits of both branches" $?
+gitleaks_reads "$W" "feat $CLEAN" "same $CLEAN" >/dev/null
+[[ "$(wc -w < "$TMP_ROOT/log-opts")" -eq 1 ]]; check "two names for one commit: it is read once" $?
 
 echo
-echo "=== a push with nothing of its own to compare with is still scanned ==="
+echo "=== new is what the remote being pushed to does not have ==="
+unhooked() { git -C "$1" -c core.hooksPath=/dev/null "${@:2}"; }  # unhooked <work> <git arguments>
+bare() { git init -q --bare -b main "$1"; }
+rejected() { [[ $PUSH_RC -ne 0 && "$PUSH_ERR" == *"secret patterns detected"* ]]; }
+push() { PUSH_ERR="$(git -C "$1" push -q "${@:2}" 2>&1)"; PUSH_RC=$?; }  # push <work> <arguments>
 unpushed() { # unpushed <name> <text> -> work tree with two commits on main and an empty remote
   local w="$TMP_ROOT/$1/work"
-  git init -q --bare -b main "$TMP_ROOT/$1/remote.git"
+  bare "$TMP_ROOT/$1/remote.git"
   git init -q -b main "$w"
   git -C "$w" config user.email t@example.com
   git -C "$w" config user.name t
@@ -152,41 +161,55 @@ unpushed() { # unpushed <name> <text> -> work tree with two commits on main and 
   echo "$w"
 }
 W="$(unpushed first-key "token = \"$FAKE_KEY\"")"
-PUSH_ERR="$(git -C "$W" push -q origin main 2>&1)"; PUSH_RC=$?
-[[ $PUSH_RC -ne 0 && "$PUSH_ERR" == *"secret patterns detected"* ]] \
-  && ! git -C "$TMP_ROOT/first-key/remote.git" rev-parse -q --verify main >/dev/null
+push "$W" origin main
+rejected && ! git -C "$TMP_ROOT/first-key/remote.git" rev-parse -q --verify main >/dev/null
 check "first push of a repo: a fake key in it is rejected and nothing reaches the remote" $?
 [[ "$(gitleaks_reads "$W" "main $(git -C "$W" rev-parse main)")" == "$(git -C "$W" log --format=%H main)" ]]
 check "first push of a repo: gitleaks reads every commit" $?
 W="$(unpushed first-clean "x = 1")"
-PUSH_ERR="$(git -C "$W" push -q origin main 2>&1)"; PUSH_RC=$?
-[[ $PUSH_RC -eq 0 && "$PUSH_ERR" == *"scanning everything"*"pre-push checks passed"* ]] \
+push "$W" origin main
+[[ $PUSH_RC -eq 0 && "$PUSH_ERR" == *"all of it counts as new"*"pre-push checks passed"* ]] \
   && git -C "$TMP_ROOT/first-clean/remote.git" rev-parse -q --verify main >/dev/null
 check "first push of a clean repo goes through" $?
-W="$(mkrepo second)"; link_hooks "$W"
-commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
-git -C "$W" update-ref refs/remotes/origin/main HEAD  # origin has the key; the new remote has nothing
-git init -q --bare "$TMP_ROOT/second/public.git"
-git -C "$W" remote add public "$TMP_ROOT/second/public.git"
-PUSH_ERR="$(git -C "$W" push -q public feat 2>&1)"; PUSH_RC=$?
-[[ $PUSH_RC -ne 0 && "$PUSH_ERR" == *"secret patterns detected"* ]]
-check "first push to a second remote: what only origin has is scanned too" $?
 
-# A fake key that is already on the remote's default branch: only a push that adds one may block.
+# origin has the key already, and the remote-tracking refs say so. Three ways to push to another,
+# empty repository, which may be public: a second remote, a push URL, a new URL for origin.
+W="$(mkrepo moved)"; link_hooks "$W"
+commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
+unhooked "$W" push -q origin feat:main
+bare "$TMP_ROOT/moved/public.git"
+git -C "$W" remote add public "$TMP_ROOT/moved/public.git"
+push "$W" public feat
+rejected; check "a second remote: what only origin has is scanned" $?
+git -C "$W" config remote.origin.pushurl "$TMP_ROOT/moved/public.git"
+push "$W" origin feat
+rejected; check "origin with a push URL: what only its fetch URL has is scanned" $?
+git -C "$W" config --unset remote.origin.pushurl
+git -C "$W" remote set-url origin "$TMP_ROOT/moved/public.git"
+push "$W" origin feat
+rejected; check "origin with a new URL: what only the old one had is scanned" $?
+
+W="$(mkrepo rewound)"; link_hooks "$W"
+commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
+TAKEN_OFF="$(git -C "$W" rev-parse HEAD)"
+unhooked "$W" push -q origin feat:main
+git -C "$TMP_ROOT/rewound/remote.git" update-ref refs/heads/main "$TAKEN_OFF^"  # not fetched since
+commit_text "$W" src/app.py "x = 1"
+[[ "$(gitleaks_reads "$W" "feat $(git -C "$W" rev-parse HEAD)")" == *"$TAKEN_OFF"* ]]
+check "a commit that was taken off the remote is new again" $?
+
+# A fake key that is already on the remote's only branch: only a push that adds one may block.
 for base in main trunk; do
   W="$(mkrepo "on-$base")"; link_hooks "$W"
   commit_text "$W" src/old.py "token = \"$FAKE_KEY\""
-  git -C "$W" update-ref "refs/remotes/origin/$base" HEAD
-  if [[ $base == trunk ]]; then
-    git -C "$W" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/trunk
-    git -C "$W" update-ref -d refs/remotes/origin/main
-  fi
-  commit_text "$W" src/app.py "x = 1"
+  OLD="$(git -C "$W" rev-parse HEAD)"
+  commit_text "$W" src/old.py "x = 1"
+  unhooked "$W" push -q origin "$OLD:refs/heads/$base"
+  [[ $base == main ]] || git -C "$TMP_ROOT/on-$base/remote.git" update-ref -d refs/heads/main
   run_hook "$W"
   [[ $RC -eq 0 && "$ERR" != *"NOT scanned"* ]]
   check "default branch $base: a new branch is compared with it, not scanned as a whole" $?
-  HERE="$(git -C "$W" rev-parse HEAD)"
-  run_refs "$W" "feat $HERE $(printf '%040d' 1)"
+  run_refs "$W" "feat $(git -C "$W" rev-parse HEAD) $(printf '%040d' 1)"
   [[ $RC -eq 0 && "$ERR" != *"NOT scanned"* ]]
   check "default branch $base: so is a branch whose remote commit this clone does not have" $?
   commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
@@ -198,6 +221,49 @@ commit_text "$W" src/other.py "x = 1"
 run_refs "$W" "feat $(git -C "$W" rev-parse HEAD) $KEYED"
 [[ $RC -eq 0 && "$ERR" != *"NOT scanned"* ]]
 check "a branch the remote already has: only what the push adds is scanned" $?
+unhooked "$W" push -q origin feat
+commit_text "$W" src/app.py "x = 1"
+unhooked "$W" push -q origin feat
+run_refs "$W" "v1 $KEYED"
+[[ $RC -eq 0 ]]; check "a tag on an old commit: what the remote has deleted since is not new" $?
+git -C "$W" checkout -q -b topic "$OLD^"
+commit_text "$W" src/topic.py "x = 1"
+BEFORE="$(git -C "$W" rev-parse HEAD)"
+git -C "$W" checkout -q -B topic "$KEYED"
+commit_text "$W" src/topic.py "x = 1"
+run_refs "$W" "topic $(git -C "$W" rev-parse HEAD) $BEFORE"
+[[ $RC -eq 0 ]]; check "a rebased branch: what the remote has on another branch is not new" $?
+
+W="$(mkrepo silent)"; link_hooks "$W"
+commit_text "$W" src/old.py "token = \"$FAKE_KEY\""
+unhooked "$W" push -q origin feat:main
+commit_text "$W" src/app.py "x = 1"
+git -C "$W" remote set-url origin "$TMP_ROOT/silent/gone.git"
+run_hook "$W"
+[[ $RC -eq 0 && "$ERR" == *"comparing with the last fetch"* ]]
+check "a remote that does not answer: compared with its last fetch, and the hook says so" $?
+
+echo
+echo "=== what git hands the hook ==="
+W="$(mkrepo stdin)"; link_hooks "$W"
+run_refs "$W" "old $(printf '%040d' 0)" "older $(printf '%064d' 0)"
+[[ $RC -eq 0 && "$ERR" == *"no diff to scan"* && "$ERR" != *"NOT scanned"* ]]
+check "deleted branches, in a SHA-1 and a SHA-256 repo: nothing to scan" $?
+commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
+HERE="$(git -C "$W" rev-parse HEAD)"
+ERR="$(cd "$W" && printf ':/fix typo %s refs/heads/x %040d\n' "$HERE" 0 \
+  | .git-hooks-framework/pre-push origin 2>&1 >/dev/null)"; RC=$?
+[[ $RC -eq 15 ]]; check "a local ref with spaces in it does not shift the commit: its fake key blocks" $?
+# 10,001 files on each of two branches. hook_config.py takes more than 20,000 names as a hit.
+W="$(mkrepo many)"; link_hooks "$W"
+mkdir -p "$W/.agent"
+printf 'risk_areas:\n  payment:\n    pattern: "^pay/"\n    decision: deny\n' > "$W/.agent/hook-config.yml"
+BLOB="$(git -C "$W" hash-object -w README.md)"
+seq 1 10001 | sed "s|.*|100644 $BLOB	big/f&|" | git -C "$W" update-index --index-info
+TREE="$(git -C "$W" write-tree)"
+run_refs "$W" "a $(git -C "$W" commit-tree -m a -p HEAD "$TREE")" "b $(git -C "$W" commit-tree -m b -p HEAD "$TREE")"
+[[ $RC -eq 0 && "$ERR" != *payment* ]]
+check "a file on several branches is listed once: the list stays under the limit" $?
 
 echo
 echo "=== on a terminal the colours are escape codes ==="
@@ -276,6 +342,9 @@ commit_text "$W" src/app.py "token = \"$FAKE_KEY\""
 run_refs "$W" "gone $(printf '%040d' 7)" "feat $(git -C "$W" rev-parse HEAD)"
 [[ $RC -eq 15 && "$ERR" == *"NOT scanned"* ]]
 check "a commit git cannot read does not hide the next branch: its fake key blocks" $?
+HERE="$(git -C "$W" rev-parse HEAD)"
+[[ "$(gitleaks_reads "$W" "gone $(printf '%040d' 7)" "feat $HERE" 2>/dev/null)" == *"$HERE"* ]]
+check "nor does it hide the next branch from gitleaks, which reads nothing when one range fails" $?
 
 echo
 echo "=== Results: $PASS passed, $FAIL failed ==="
