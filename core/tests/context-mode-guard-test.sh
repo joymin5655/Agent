@@ -225,21 +225,17 @@ else
   code "env-js-write-allow"          allow 'process.env.GITHUB_TOKEN = "dummy"; process.env["GITHUB_TOKEN"]="dummy"'
   code "env-js-spaced-write-allow"   allow 'process.env ["GITHUB_TOKEN"] = "dummy"'
   code "env-js-write-not-allow"      allow 'process.env.GITHUB_TOKEN = !0; process.env["GITHUB_TOKEN"] = !0'
-  code "env-py-del-allow"            allow $'import os\nif 1: del os.environ["GITHUB_TOKEN"]\ndel os.environ["A"], os.environ["GITHUB_TOKEN"]'
-  code "env-js-delete-allow"         allow 'delete process.env.GITHUB_TOKEN; delete process.env["GITHUB_TOKEN"]'
-  code "env-js-optional-delete-allow" allow 'delete process?.env.GITHUB_TOKEN'
-  code "env-js-bun-delete-allow"     allow 'delete Bun.env.GITHUB_TOKEN; delete import.meta.env["GITHUB_TOKEN"]'
-  # the same words around a read
-  code "env-py-del-then-read-deny"   deny  $'del os.environ["A"]\nprint(os.environ["GITHUB_TOKEN"])'
-  code "env-py-del-key-deny"         deny  'del d[os.environ["GITHUB_TOKEN"]]'
+  # a colon behind the bracket is not an annotation of its own
   code "env-py-if-colon-deny"        deny  'if os.environ["GITHUB_TOKEN"]: x = 1'
   code "env-py-dict-key-deny"        deny  'd = {os.environ["GITHUB_TOKEN"]: 1}'
-  code "env-py-model-word-deny"      deny  'model os.environ["GITHUB_TOKEN"]'
-  code "env-js-delete-then-read-deny" deny 'const t = process.env.GITHUB_TOKEN; delete process.env.GITHUB_TOKEN'
-  code "env-js-delete-key-deny"      deny  'delete a[process.env.GITHUB_TOKEN]'
   code "env-js-or-deny"              deny  'const t = process.env.GITHUB_TOKEN || "a", u = process.env.GITHUB_TOKEN ?? "a"'
-  # an assignment that also reads, or that only a parser can tell from a read
+  # an assignment that also reads, a delete, or what only a parser can tell from a read
   code "env-py-annotated-write-deny" deny  'os.environ["GITHUB_TOKEN"]: str = "dummy"'
+  code "env-py-del-deny"             deny  'del os.environ["GITHUB_TOKEN"]'
+  code "env-js-delete-deny"          deny  'delete process.env.GITHUB_TOKEN'
+  code "env-shell-delete-word-deny"  deny  'echo delete $GITHUB_TOKEN.env.x'
+  code "env-delete-call-deny"        deny  'delete process.env.GITHUB_TOKEN.replace(/.*/, console.log)'
+  code "env-other-ways-out-allow"    allow $'unset GITHUB_TOKEN\nos.environ.pop("GITHUB_TOKEN", None)'
   code "env-js-default-write-deny"   deny  'process.env.GITHUB_TOKEN ??= "x"'
   code "env-js-default-value-deny"   deny  $'console.log(\n  process.env.GITHUB_TOKEN ??= "x"\n)'
   # shellcheck disable=SC2016  # the $ belongs to the fixture
