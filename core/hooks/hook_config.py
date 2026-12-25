@@ -26,7 +26,9 @@ FAIL-SAFE:
     YAML/JSON, wrong top-level shape, non-list values, non-str entries,
     malformed pattern pairs — results in that bad input being silently dropped,
     degrading to empty extensions. A broken config therefore reduces the hook to
-    its built-in behavior; it can never crash the hook or weaken it.
+    its built-in behavior; it can never crash the hook or weaken it. The Bash guard
+    does not take empty for an answer: `risk_areas_problem` tells it that a yml which
+    declares `risk_areas` could not be read, and it fails closed.
 
     CONFIG REGEX SAFETY (defense in depth): a config-supplied secret regex is
     validated by `re.compile` (SYNTAX only — note re.compile does NOT detect
@@ -181,18 +183,34 @@ def _warn_pyyaml_missing():
     )
 
 
+_yaml_docs = {}  # (path, mtime, size) -> _parse_yaml result: one hook call asks for the file several times
+
+
+def _parse_yaml(path: str) -> tuple:
+    """(mapping, ok). ok is False when the file cannot be read, has a syntax error or holds
+    something other than a mapping; an empty (or comments-only) file is an empty mapping.
+    Raises only when PyYAML itself cannot be used: not installed, or a stray yaml/ directory
+    imported in its place."""
+    import yaml
+    load = yaml.safe_load
+    try:
+        st = os.stat(path)
+        key = (path, st.st_mtime_ns, st.st_size)
+        if key not in _yaml_docs:
+            with open(path, "r", encoding="utf-8") as f:
+                data = load(f)
+            _yaml_docs[key] = (data, True) if isinstance(data, dict) else ({}, data is None)
+        return _yaml_docs[key]
+    except Exception:
+        return {}, False
+
+
 def _read_yaml(path):
     """Parse a YAML file into a dict, or {} on any problem. Never raises."""
     try:
-        import yaml  # optional dependency — absent => skip yml entirely
-    except Exception:  # absent or broken install; JSON config still applies
+        return _parse_yaml(path)[0]
+    except Exception:  # PyYAML absent or a broken install; JSON config still applies
         _warn_pyyaml_missing()
-        return {}
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = yaml.safe_load(f)
-        return data if isinstance(data, dict) else {}
-    except Exception:
         return {}
 
 
@@ -271,6 +289,39 @@ _MAX_RISK_PATH_LEN = 200
 _SAFE_PATH_TOKEN = re.compile(r"^[A-Za-z0-9._/\-]+$")
 
 
+def _secret_path_entries(repo_root: str) -> list:
+    """Every string in `risk_areas.secrets.paths` of the project's yml and json, in order."""
+    entries = []
+    if not repo_root or not isinstance(repo_root, str):
+        return entries
+    base = os.path.join(repo_root, ".agent")
+    docs = []
+    yml_path = os.path.join(base, "hook-config.yml")
+    json_path = os.path.join(base, "hook-config.json")
+    if os.path.isfile(yml_path):
+        docs.append(_read_yaml(yml_path))
+    if os.path.isfile(json_path):
+        docs.append(_read_json(json_path))
+    for doc in docs:
+        risk = doc.get("risk_areas")
+        secrets = risk.get("secrets") if isinstance(risk, dict) else None
+        raw = secrets.get("paths") if isinstance(secrets, dict) else None
+        if isinstance(raw, list):
+            entries.extend(item for item in raw if isinstance(item, str))
+    return entries
+
+
+def _literal_prefix(item: str) -> str:
+    """The text of a declared path before its first `*` or `?`."""
+    return re.split(r"[*?]", item, maxsplit=1)[0].strip()
+
+
+def _names_something(text: str) -> bool:
+    """A meaningful path fragment: at least 2 chars AND at least one alphanumeric. Bare
+    punctuation (the '.' of '.*') would match almost any command."""
+    return len(text) >= 2 and re.search(r"[A-Za-z0-9]", text) is not None
+
+
 def load_risk_area_secret_paths(repo_root: str) -> list:
     """Return project-declared secret PATH tokens from `risk_areas.secrets.paths`
     (P1-8 — the field the Bash guard now enforces at runtime, closing the
@@ -281,92 +332,127 @@ def load_risk_area_secret_paths(repo_root: str) -> list:
     token is always a plain substring the guard can match a command against. Tokens
     are bounded in count and length and MUST match `_SAFE_PATH_TOKEN` — anything
     carrying a regex/shell metacharacter is dropped, so the config can only add
-    literal paths, never inject a pattern. Missing/malformed config -> []. Never raises.
+    literal paths, never inject a pattern. A glob without a usable literal prefix (`**/*.pem`)
+    is not in this list: see `load_risk_area_secret_globs`. Missing/malformed config -> [].
+    Never raises.
     """
     try:
-        if not repo_root or not isinstance(repo_root, str):
-            return []
-        base = os.path.join(repo_root, ".agent")
-        docs = []
-        yml_path = os.path.join(base, "hook-config.yml")
-        json_path = os.path.join(base, "hook-config.json")
-        if os.path.isfile(yml_path):
-            docs.append(_read_yaml(yml_path))
-        if os.path.isfile(json_path):
-            docs.append(_read_json(json_path))
-
         tokens = []
-        seen = set()
-        for doc in docs:
-            if not isinstance(doc, dict):
+        for item in _secret_path_entries(repo_root):
+            # Keep a directory glob's trailing slash ('vault/**' -> 'vault/') so the substring
+            # match stays path-anchored: bare 'vault' would also block 'myvault2/x'.
+            frag = _literal_prefix(item)
+            if len(frag) > _MAX_RISK_PATH_LEN or not _SAFE_PATH_TOKEN.match(frag):
                 continue
-            risk = doc.get("risk_areas")
-            if not isinstance(risk, dict):
+            if not _names_something(frag) or frag in tokens:
                 continue
-            secrets = risk.get("secrets")
-            if not isinstance(secrets, dict):
-                continue
-            raw = secrets.get("paths")
-            if not isinstance(raw, list):
-                continue
-            for item in raw:
-                if not isinstance(item, str):
-                    continue
-                # reduce glob to its literal prefix (up to the first * or ?).
-                # Keep a directory glob's trailing slash ('vault/**' -> 'vault/')
-                # so the substring match stays path-anchored — otherwise bare
-                # 'vault' would also block 'myvault2/x', an over-block. A lone
-                # trailing slash from '/**' at root is stripped to avoid an empty
-                # or slash-only token.
-                frag = re.split(r"[*?]", item, 1)[0].strip()
-                if frag == "/" or not frag:
-                    continue
-                if len(frag) > _MAX_RISK_PATH_LEN:
-                    continue
-                if not _SAFE_PATH_TOKEN.match(frag):
-                    continue
-                # A meaningful path fragment: at least 2 chars AND at least one
-                # alphanumeric. This drops a glob that reduces to bare punctuation
-                # (e.g. '.*' -> '.'), which would otherwise match almost any
-                # command and turn a config typo into a blanket block.
-                if len(frag) < 2 or not re.search(r"[A-Za-z0-9]", frag):
-                    continue
-                if frag in seen:
-                    continue
-                seen.add(frag)
-                tokens.append(frag)
-                if len(tokens) >= _MAX_RISK_PATHS:
-                    return tokens
+            tokens.append(frag)
+            if len(tokens) >= _MAX_RISK_PATHS:
+                break
         return tokens
     except Exception:
         return []
 
 
-def risk_areas_unparseable(repo_root: str) -> bool:
-    """True when `.agent/hook-config.yml` mentions `risk_areas` but PyYAML is
-    unavailable (P1-9). `load_risk_area_secret_paths` then sees no tokens, so the
-    Bash guard must fail CLOSED instead of silently allowing every path. A raw
-    substring check (no parser) keeps projects that declare nothing unaffected.
-    An unreadable yml under a missing parser counts as declared. Only a module
-    exposing `safe_load` counts as PyYAML: a stray `yaml.py`/`yaml/` or a broken
-    install is treated as absent. Never raises.
+_SAFE_GLOB = re.compile(r"^[A-Za-z0-9._/*?\-]+$")
+
+
+def _glob_ere(glob: str) -> str:
+    """POSIX ERE (for `grep -E`) of what a glob of _SAFE_GLOB characters matches in a command line."""
+    out = []
+    for m in re.finditer(r"\*\*+/|\*+|\?|\.|[^*?.]+", glob):
+        piece = m.group()
+        opens = m.start() == 0 or glob[m.start() - 1] == "/"  # first in a path component
+        if piece == ".":
+            out.append("[.]")
+        elif piece == "?":
+            out.append("[^[:space:]/]")
+        elif piece[0] != "*":
+            out.append(piece)
+        elif piece[-1] == "/":
+            out.append("([^[:space:]]*/)?" if opens else "[^[:space:]]*/")
+        else:
+            out.append("[^[:space:]]*" if len(piece) > 1 else "[^[:space:]/]*")
+            if opens and glob[m.end():m.end() + 1] == ".":
+                # `*.key` is not `.key`, as in the shell: a name has to stand before the dot, and an
+                # opening quote, a bracket or a separator is none (`jq '.key'` reads a field). A quote
+                # that closes a name may follow it: "$name".key
+                out.append("[^[:space:]/\"'`;|&<>(,:=[{][\"'`]*")
+    return "".join(out)
+
+
+def load_risk_area_secret_globs(repo_root: str, warnings: "list | None" = None) -> list:
+    """[(ere, closed)] for the `risk_areas.secrets.paths` globs whose literal prefix is unusable
+    because a wildcard stands (almost) first: `**/*.pem`, `*.key`, `./*.p12`. `closed` says that a
+    file name must end where the match ends (false for a glob that ends in `*` or `/`). The match has
+    to start at a path component, which the caller sees to: `**/x/k` is not `ax/k`.
+
+    The ere is built here from a glob of plain path characters, `*` and `?` only, so a config
+    value cannot inject a pattern. A glob that names nothing (`*`, `**/*`, `*.*`: no literal piece
+    of 2 characters with a letter or digit) would match almost every command; it is dropped with
+    one line in `warnings`, and so is one with any other character (`{a,b}`, `[ab]`). Never raises.
     """
+    out = []
+    sink = warnings if warnings is not None else []
     try:
-        import yaml
-        if callable(getattr(yaml, "safe_load", None)):
-            return False
+        for item in dict.fromkeys(i.strip() for i in _secret_path_entries(repo_root)):
+            if not re.search(r"[*?]", item) or _names_something(_literal_prefix(item)):
+                continue
+            reason = ""
+            if len(item) > _MAX_RISK_PATH_LEN:
+                reason = "longer than %d chars" % _MAX_RISK_PATH_LEN
+            elif not _SAFE_GLOB.match(item):
+                reason = "only letters, digits, . _ - / * ? are read in a glob that starts with a wildcard"
+            elif not any(_names_something(run) for run in re.split(r"[*?/]", item)):
+                reason = "too broad (no literal piece of 2 characters; it would match almost every command)"
+            elif len(out) >= _MAX_RISK_PATHS:
+                reason = "more than %d such globs" % _MAX_RISK_PATHS
+            if reason:
+                sink.append("ignored risk_areas.secrets.paths '%s': %s" % (_short(item), reason))
+                continue
+            glob = re.sub(r"^(\.?/|\*\*/)+", "", item)  # the caller looks at every path component
+            body = glob.rstrip("*")
+            out.append((_glob_ere(body), body == glob and not body.endswith("/")))
     except Exception:
         pass
+    return out
+
+
+def _mentions(path: str, key: str) -> bool:
+    """Whether the raw text of a file holds `key`. A file saved as UTF-16 has NULs between the letters."""
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        return key in f.read().replace("\0", "")
+
+
+def risk_areas_problem(repo_root: str) -> str:
+    """Why the `risk_areas` of `.agent/hook-config.yml` cannot be known (P1-9): "pyyaml" when
+    PyYAML is unavailable, "yaml" when the file does not parse, "" when they can be (or the file
+    does not mention `risk_areas`, or does not exist). `load_risk_area_secret_paths` sees no tokens
+    in the first two cases, so the Bash guard must fail CLOSED instead of silently allowing every
+    path. The mention is a raw substring check (no parser), which keeps projects that declare
+    nothing unaffected; an unreadable yml counts as declared. Only a module exposing `safe_load`
+    counts as PyYAML: a stray `yaml.py`/`yaml/` or a broken install is treated as absent.
+    Never raises.
+    """
+    problem = "yaml"
     try:
         if not repo_root or not isinstance(repo_root, str):
-            return False
+            return ""
         yml_path = os.path.join(repo_root, ".agent", "hook-config.yml")
         if not os.path.isfile(yml_path):
-            return False
-        with open(yml_path, "r", encoding="utf-8", errors="replace") as f:
-            return "risk_areas" in f.read()
+            return ""
+        if not _pyyaml_usable():
+            problem = "pyyaml"
+        elif _parse_yaml(yml_path)[1]:
+            return ""
+        return problem if _mentions(yml_path, "risk_areas") else ""
     except Exception:
-        return True
+        return problem
+
+
+def risk_areas_unparseable(repo_root: str) -> bool:
+    """True when the project's `risk_areas` are declared but cannot be read. Never raises."""
+    return bool(risk_areas_problem(repo_root))
 
 
 # Bounds for session.completion_tests (P3-1). A project cannot make the Stop
@@ -519,7 +605,7 @@ def effective_decision(consumer, declared):
 
 
 def _pyyaml_usable():
-    """Same test as risk_areas_unparseable: only a module exposing safe_load is PyYAML."""
+    """Same test as risk_areas_problem: only a module exposing safe_load is PyYAML."""
     try:
         import yaml
         return callable(getattr(yaml, "safe_load", None))
@@ -529,7 +615,8 @@ def _pyyaml_usable():
 
 def _config_docs(repo_root, key, warnings):
     """Parsed `.agent/hook-config.{yml,json}` mappings. When the yml declares `key` but PyYAML
-    is unusable it is skipped with ONE warning (built-ins keep working); json still applies."""
+    is unusable, or the yml does not parse, it is skipped with ONE warning (built-ins keep
+    working); json still applies."""
     docs = []
     if not repo_root or not isinstance(repo_root, str):
         return docs
@@ -537,15 +624,19 @@ def _config_docs(repo_root, key, warnings):
     yml_path = os.path.join(base, "hook-config.yml")
     json_path = os.path.join(base, "hook-config.json")
     if os.path.isfile(yml_path):
-        if _pyyaml_usable():
-            docs.append(_read_yaml(yml_path))
+        usable = _pyyaml_usable()
+        doc, parsed = _parse_yaml(yml_path) if usable else ({}, False)
+        if parsed:
+            docs.append(doc)
         else:
             try:
-                with open(yml_path, "r", encoding="utf-8", errors="replace") as f:
-                    declared = key in f.read()
+                declared = _mentions(yml_path, key)
             except Exception:
                 declared = True
-            if declared:
+            if declared and usable:
+                warnings.append("hook-config.yml does not parse - its %s extensions are inactive "
+                                "(built-in behaviour only); correct the YAML" % key)
+            elif declared:
                 warnings.append(
                     "PyYAML not installed - hook-config.yml %s extensions inactive "
                     "(built-in behaviour only); run: python3 -m pip install --user pyyaml" % key

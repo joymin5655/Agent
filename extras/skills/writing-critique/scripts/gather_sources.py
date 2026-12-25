@@ -163,7 +163,8 @@ def project_secret_tokens(harness_root, repo):
     try:
         import hook_config
         if hook_config.risk_areas_unparseable(repo):
-            print("gather_sources: the project's risk_areas cannot be parsed (PyYAML missing); "
+            print("gather_sources: the project's risk_areas cannot be parsed (PyYAML missing or "
+                  "a syntax error in hook-config.yml); "
                   "its declared secret paths cannot be honored", file=sys.stderr)
             return None
         return list(hook_config.load_risk_area_secret_paths(repo))
