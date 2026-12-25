@@ -969,7 +969,8 @@ class Lexer:
                 self.i += 1
                 return
             if c == "\\" and self.i + 1 < self.n:
-                buf.append(s[self.i + 1])
+                if s[self.i + 1] != "\n":  # the shells drop a line continuation
+                    buf.append(s[self.i + 1])
                 self.i += 2
             elif c == "'":
                 if q:
@@ -3355,7 +3356,8 @@ _SECRET_TIMEOUT='g?timeout([[:space:]]+((-[A-Za-z]{0,63}[ks]|--[ks][a-z-]{0,63})
 # A wrapper in front (env, time, timeout/gtimeout with its duration, command, exec, sudo, xargs with its
 # options, NAME=value, a background launcher) or a
 # path (/usr/bin/install) does not hide it; `pip install`, `npm install`, `make install` are not it.
-_SECRET_CMD_START='(^|[;&|(`]|&&)[[:space:]]*(((env|nohup|time|command|exec|sudo|doas|nice|xargs|stdbuf)([[:space:]]+-[^[:space:]]+([[:space:]]+[^[:space:]-][^[:space:]]*)?)*|'"$_SECRET_TIMEOUT"'|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)[[:space:]]+)*([^[:space:]]*/)?install[[:space:]]+'  # supply-chain-scan: allow-literal wrapper names in a command-word regex, not a spawn
+# $_SEC_START goes in front of this pattern.
+_SECRET_CMD_START='[[:space:]]*(((env|nohup|time|command|exec|sudo|doas|nice|xargs|stdbuf)([[:space:]]+-[^[:space:]]+([[:space:]]+[^[:space:]-][^[:space:]]*)?)*|'"$_SECRET_TIMEOUT"'|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)[[:space:]]+)*([^[:space:]]*/)?install[[:space:]]+'  # supply-chain-scan: allow-literal wrapper names in a command-word regex, not a spawn
 _SECRET_MORE_READERS='base64|base32|basenc|sort|uniq|cut|paste|column|join|comm|expand|unexpand|fmt|shuf|cksum|b2sum|sha1sum|sha224sum|sha384sum|zgrep|bzgrep|xzgrep|iconv|split|look|vim|nano|emacs|jq|yq'
 _secrets_verdict() {
   # a python3 that is missing, exits non-zero or is killed leaves `error` behind, never an allow
@@ -3364,10 +3366,20 @@ _secrets_verdict() {
 }
 _S5_BLOCK=""
 _S5_WHY=""
+# Guards 5-11b look for a reader and its path on one line, and the shells join a line that ends in an
+# unescaped backslash to the next one. _SEC_TEXT is what they search: the command as written (a `source`
+# at the start of a continued line still matches) and, when it has such a line, once more with its lines
+# joined. _SEC_START is what may stand in front of a command word; without it one matches anywhere, for a
+# joined text that cannot show where each command starts. Stage 2 always lexes the command as written.
+_SEC_TEXT="$COMMAND"
+_SEC_START='(^|[;&|`(]|\bset\s+-a\s*&&)'
+if [[ "$COMMAND" == *$'\\\n'* ]]; then
+  _SEC_TEXT+=$'\n'$(hook_join_lines "$COMMAND") || _SEC_START=''
+fi
 # word gate of guards 5-11: each of their regexes requires secrets/ or .env
 _SEC=0
-if hasi "$COMMAND" secrets/ .env; then _SEC=1; fi
-if (( _SEC )) && echo "$COMMAND" | grep -qiE "(cat|tac|nl|head|tail|less|more|awk|sed|grep|egrep|fgrep|rg|ag|bat|hexdump|xxd|od|strings|dd|fold|rev|tee|cp|mv|ln|md5sum|shasum|sha256sum|sha512sum|wc|diff|cmp|gunzip|bunzip2|bzip2|bzcat|xz|xzcat|unxz|lzma|lz4cat|tar|unzip|7z|zip|gpg|openssl|age|rsync|scp|$_SECRET_MORE_READERS|$_SECRET_STAGE12_ONLY)\s+.*secrets/"; then
+if hasi "$_SEC_TEXT" secrets/ .env; then _SEC=1; fi
+if (( _SEC )) && echo "$_SEC_TEXT" | grep -qiE "(cat|tac|nl|head|tail|less|more|awk|sed|grep|egrep|fgrep|rg|ag|bat|hexdump|xxd|od|strings|dd|fold|rev|tee|cp|mv|ln|md5sum|shasum|sha256sum|sha512sum|wc|diff|cmp|gunzip|bunzip2|bzip2|bzcat|xz|xzcat|unxz|lzma|lz4cat|tar|unzip|7z|zip|gpg|openssl|age|rsync|scp|$_SECRET_MORE_READERS|$_SECRET_STAGE12_ONLY)\s+.*secrets/"; then
   _S5_V=$(_secrets_verdict "$COMMAND")
   case "$_S5_V" in
     inert) ;;
@@ -3382,11 +3394,16 @@ if (( _SEC )) && echo "$COMMAND" | grep -qiE "(cat|tac|nl|head|tail|less|more|aw
       _S5_BLOCK="direct secrets/ access blocked (scan did not finish)"
       _S5_WHY="The scan gave no usable answer (time or work budget, or an internal error), so the old deny stands." ;;
   esac
-elif (( _SEC )) && echo "$COMMAND" | grep -qiE 'git\s+.*(show|log|blame|annotate|cat-file|archive|format-patch|diff-tree|diff-index|config|interpret-trailers|commit|commit-tree|tag|merge|notes|fmt-merge-msg|credential-store|fast-export|fast-import|add|stage|rm|reset|restore|checkout|stash)\s+.*secrets/'; then
+elif (( _SEC )) && echo "$_SEC_TEXT" | grep -qiE 'git\s+.*(show|log|blame|annotate|cat-file|archive|format-patch|diff-tree|diff-index|config|interpret-trailers|commit|commit-tree|tag|merge|notes|fmt-merge-msg|credential-store|fast-export|fast-import|add|stage|rm|reset|restore|checkout|stash)\s+.*secrets/'; then
   _S5_V=$(_secrets_verdict "$COMMAND")
   case "$_S5_V" in
-    inert | doubt | unparseable) ;;  # a scan that finished and found no read: allowed, as in 0.8.0
+    inert | doubt) ;;  # a scan that finished and found no read: allowed, as in 0.8.0
     reader) _S5_BLOCK="direct secrets/ access blocked (git history or config read)" ;;
+    unparseable)  # allowed too, unless a line continuation can be what hides the read: HEAD:sec\<newline>rets/k
+      if [[ "$COMMAND" == *$'\\\n'* ]]; then
+        _S5_BLOCK="direct secrets/ access blocked (git history or config read, command not parseable)"
+        _S5_WHY="The scan cannot tell what this command reads: a line that ends in a backslash splits a word, or bash and zsh read a construct differently. Write the command on one line."
+      fi ;;
     *)  # limit, error, empty, garbled or truncated: no usable answer
       _S5_BLOCK="direct secrets/ access blocked (git history or config read, scan did not finish)"
       _S5_WHY="The scan gave no usable answer (time or work budget, or an internal error), so the old deny stands." ;;
@@ -3401,7 +3418,7 @@ FIX: use environment variables read by your server-side code; for inventory, lis
 fi
 
 # 6. Risk Area #2 — curl/wget upload-from-secrets (exfiltration)
-if (( _SEC )) && echo "$COMMAND" | grep -qiE '(curl|wget)\s+.*(--data-binary\s+@|--post-file=|--upload-file\s+|-T\s+|-d\s+@|-F\s+\S*=@).*secrets/'; then
+if (( _SEC )) && echo "$_SEC_TEXT" | grep -qiE '(curl|wget)\s+.*(--data-binary\s+@|--post-file=|--upload-file\s+|-T\s+|-d\s+@|-F\s+\S*=@).*secrets/'; then
   log_violation secrets "secrets/ remote exfiltration blocked"
   emit_deny "curl/wget upload from secrets/ blocked (Risk Area #2: secrets).
 WHY: uploading a secret file over the network is credential exfiltration.
@@ -3410,7 +3427,7 @@ FIX: never send secret files anywhere; pass short-lived tokens via environment v
 fi
 
 # 7. Risk Area #2 — xargs indirection (find ... | xargs cat etc.)
-if (( _SEC )) && echo "$COMMAND" | grep -qiE 'secrets/.*\|.*xargs|xargs\s+.*\bsecrets/'; then
+if (( _SEC )) && echo "$_SEC_TEXT" | grep -qiE 'secrets/.*\|.*xargs|xargs\s+.*\bsecrets/'; then
   log_violation secrets "secrets/ xargs indirection blocked"
   emit_deny "secrets/ xargs indirection blocked (Risk Area #2: secrets).
 WHY: piping secret paths through xargs is equivalent to reading them directly (same as find -exec).
@@ -3419,7 +3436,7 @@ FIX: for inventory, list key NAMES only via awk -F= on the env file."
 fi
 
 # 8. Risk Area #2 — stdin redirect from secrets/
-if (( _SEC )) && echo "$COMMAND" | grep -qiE '<>?\s*[^>]*secrets/'; then
+if (( _SEC )) && echo "$_SEC_TEXT" | grep -qiE '<>?\s*[^>]*secrets/'; then
   log_violation secrets "stdin redirect from secrets/ blocked"
   emit_deny "stdin redirect from secrets/ blocked (Risk Area #2: secrets).
 WHY: redirecting a secret file into a command reads its plaintext into the session.
@@ -3428,7 +3445,7 @@ FIX: for inventory, use awk -F= on env files (key names only)."
 fi
 
 # 9. Risk Area #2 — find ... -exec on secrets/
-if (( _SEC )) && echo "$COMMAND" | grep -qiE 'find\s+.*secrets/.*-exec'; then
+if (( _SEC )) && echo "$_SEC_TEXT" | grep -qiE 'find\s+.*secrets/.*-exec'; then
   log_violation secrets "find secrets/ -exec blocked"
   emit_deny "find secrets/ -exec blocked (Risk Area #2: secrets).
 WHY: -exec runs an arbitrary reader over every secret file found.
@@ -3437,7 +3454,7 @@ FIX: for inventory, use awk -F= on env files (key names only)."
 fi
 
 # 10. Risk Area #2 — source / .  .env  files (plaintext token echo risk)
-if (( _SEC )) && echo "$COMMAND" | grep -qiE '(^|[;&|`(]|\bset\s+-a\s*&&)\s*(\.\s|source\s).*(secrets/|/\.env(\.|$|\s)|\.env\b)'; then
+if (( _SEC )) && echo "$_SEC_TEXT" | grep -qiE "$_SEC_START"'\s*(\.\s|source\s).*(secrets/|/\.env(\.|$|\s)|\.env\b)'; then
   log_violation secrets "source secrets/.env blocked — plaintext token exposure risk"
   emit_deny "source secrets/.env blocked (Risk Area #2: secrets).
 WHY: sourcing an env file can echo tokens in plaintext into the session environment and transcript.
@@ -3446,7 +3463,7 @@ FIX: let server-side code read env vars at runtime; for inventory, use awk -F= o
 fi
 
 # 11. Risk Area #2 — Python/Node inline secret read (Bash matcher boundary)
-if (( _SEC )) && echo "$COMMAND" | grep -qiE '(python|python3|node)\s+(-c|-e)\s+["'"'"'].*(secrets/|/\.env|\.env\b)'; then
+if (( _SEC )) && echo "$_SEC_TEXT" | grep -qiE '(python|python3|node)\s+(-c|-e)\s+["'"'"'].*(secrets/|/\.env|\.env\b)'; then
   log_violation secrets "Python/Node inline secret read blocked"
   emit_deny "Python/Node -c/-e reading secrets/.env blocked (Risk Area #2: secrets).
 WHY: an inline one-liner bypasses the file-read guards and prints plaintext credentials.
@@ -3555,15 +3572,15 @@ PY
   # deliberately until PyYAML is installed or the file is fixed.
   # Inline code and a here-string may span lines (python3 -c "<newline>open('p')<newline>"): look at
   # a copy with backslash-newline joined and newlines turned into blanks. Only the two interpreter
-  # clauses use it; every other clause keeps its line-by-line match.
+  # clauses use it; every other clause matches line by line ($_SEC_TEXT).
   _CMD_FLAT=$(hook_flatten_lines "$COMMAND")
   if [[ "$_EXTRA_SECRET_AT" == "!UNPARSEABLE "* ]]; then
-    if echo "$COMMAND" | grep -qiE "($_SECRET_READ_VERBS)\s+" \
-       || echo "$COMMAND" | grep -qiE "$_SECRET_CMD_START" \
+    if echo "$_SEC_TEXT" | grep -qiE "($_SECRET_READ_VERBS)\s+" \
+       || echo "$_SEC_TEXT" | grep -qiE "$_SEC_START$_SECRET_CMD_START" \
        || echo "$_CMD_FLAT" | grep -qiE "$_SECRET_INLINE_CODE" \
        || echo "$_CMD_FLAT" | grep -qiE "$_SECRET_HERESTRING" \
-       || echo "$COMMAND" | grep -qiE "\|.*xargs" \
-       || echo "$COMMAND" | grep -qiE "(^|[^<])<>?\s*[\"']?[^ ;|&<>(]"; then
+       || echo "$_SEC_TEXT" | grep -qiE "\|.*xargs" \
+       || echo "$_SEC_TEXT" | grep -qiE "(^|[^<])<>?\s*[\"']?[^ ;|&<>(]"; then
       if [[ "$_EXTRA_SECRET_AT" == *" yaml" ]]; then
         _HC_LOG="YAML does not parse"
         _HC_WHY="the file does not parse as a YAML mapping"
@@ -3586,12 +3603,12 @@ FIX: $_HC_FIX"
     # redirect (cat<p, `< p cat`, $(<p): no blank after any verb) and through inline interpreter
     # code (python3 -c "open('p')"), as guards 8 and 11 already catch for the built-in path.
     # The redirect operand is a word that holds the token, so `wc -c < README.md` stays allowed.
-    if echo "$COMMAND" | grep -qiE "($_SECRET_READ_VERBS)\s+$_EXTRA_SECRET_AT" \
-       || echo "$COMMAND" | grep -qiE "$_SECRET_CMD_START$_EXTRA_SECRET_AT" \
-       || echo "$COMMAND" | grep -qiE "(^|[^<])<>?\s*[\"']?$_EXTRA_SECRET_OPERAND" \
+    if echo "$_SEC_TEXT" | grep -qiE "($_SECRET_READ_VERBS)\s+$_EXTRA_SECRET_AT" \
+       || echo "$_SEC_TEXT" | grep -qiE "$_SEC_START$_SECRET_CMD_START$_EXTRA_SECRET_AT" \
+       || echo "$_SEC_TEXT" | grep -qiE "(^|[^<])<>?\s*[\"']?$_EXTRA_SECRET_OPERAND" \
        || echo "$_CMD_FLAT" | grep -qiE "$_SECRET_INLINE_CODE$_EXTRA_SECRET_AT" \
        || echo "$_CMD_FLAT" | grep -qiE "$_SECRET_HERESTRING$_EXTRA_SECRET_AT" \
-       || echo "$COMMAND" | grep -qiE "($_EXTRA_SECRET_PIPED)\|.*xargs"; then
+       || echo "$_SEC_TEXT" | grep -qiE "($_EXTRA_SECRET_PIPED)\|.*xargs"; then
       log_violation secrets "project secrets path access blocked"
       emit_deny "Access to a project-declared secret path blocked (Risk Area #2: secrets).
 WHY: hook-config.yml risk_areas.secrets.paths marks this path as secret; reading/copying/uploading it exposes credentials.

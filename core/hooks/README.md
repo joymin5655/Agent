@@ -150,8 +150,10 @@ counts as an operand. A git history or config read (`git show REV:secrets/k`, `g
 secrets/k -l`) is denied on a parsed read and on anything that is not an answer: the 2 s alarm, a
 crash, a spent work or nesting budget, a missing python3, a non-zero exit, a killed process, an
 empty, garbled or truncated answer. Only a scan that finished and found no read (`inert`, `doubt`,
-`unparseable`) allows, as before. That second regex also nominates the git commands that take a file
-or a message of their own (`commit`, `tag`, `merge`, `notes`, `commit-tree`, `fmt-merge-msg`,
+`unparseable`) allows, as before; but `unparseable` denies when the command has a line continuation,
+which can be what hides the read (`git show HEAD:sec\<newline>rets/k`). That second regex also
+nominates the git commands that take a file or a message of their own (`commit`, `tag`, `merge`,
+`notes`, `commit-tree`, `fmt-merge-msg`,
 `credential-store`, `interpret-trailers`, `fast-export`, `fast-import`, and the users of
 `--pathspec-from-file`: `add`, `rm`, `reset`, `restore`, `checkout`, `stash`); `git add secrets/k`
 and `git rm --cached secrets/k` print nothing and pass. `git log` and `git show` may name the path

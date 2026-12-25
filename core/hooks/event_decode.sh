@@ -88,6 +88,29 @@ sys.stdout.buffer.write(sys.stdin.buffer.read().replace(b"\\\n", b"").replace(b"
   printf '%s' "${out//$'\n'/ }"
 }
 
+# hook_join_lines <text>: the text once more with each line that ends in an unescaped backslash joined to
+# the next one, as shells, Python and JavaScript do. Nothing, and no process, when there is no such line.
+# A comment ends with its line, backslash or not, and only a parser can tell which # starts one: so what
+# follows a joined line with a # is printed on its own too. Status 1: not all of it is there (more than 32
+# such lines in one run, or no working awk). A command can then start in the middle of a printed line, and
+# the caller has to look for it there: drop the "start of a command" part of its pattern.
+hook_join_lines() {
+  [[ $1 == *$'\\\n'* ]] || return 0
+  local rc=0
+  printf '%s\n' "$1" | LC_ALL=C awk '
+    function give(  s, i) { for (s = 1; s <= starts; s++) { for (i = from[s]; i <= n; i++) printf "%s", part[i]; print "" } n = 0 }
+    !n { starts = from[1] = 1 }
+    match($0, /\\+$/) && RLENGTH % 2 {  # an even number of backslashes is escaped ones
+      part[++n] = substr($0, 1, length($0) - 1)
+      if (index($0, "#")) { if (starts < 32) from[++starts] = n + 1; else full = 3 }
+      next
+    }
+    { part[++n] = $0; give() }
+    END { if (n) give(); exit full + 0 }' 2>/dev/null || rc=$?
+  if (( rc != 0 && rc != 3 )); then printf '%s\n' "${1//\\$'\n'/}"; fi
+  (( rc == 0 ))
+}
+
 decode_event_input() {
   local hook="$1" decision="$2" fixed
   hook_input_is_blank "$INPUT" && return 0
