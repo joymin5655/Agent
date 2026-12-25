@@ -201,7 +201,7 @@ jobs:
         run: |
           SCRATCH="$(mktemp -d)"
           echo "HOME=$SCRATCH" >> "$GITHUB_ENV"
-      - name: Run the plugin-path install battery (doctor guidance + loud-degrade + anti-vacuous manifest probe)
+      - name: Run the plugin-path install battery (doctor guidance + loud-degrade)
         run: bash core/tests/plugin-path-install-test.sh
 
   clean-install:

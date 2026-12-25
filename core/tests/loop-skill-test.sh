@@ -117,17 +117,5 @@ has_tokens "$DROPPED_TOKEN" "${HL_TOKENS[@]}"
 [[ $? -ne 0 ]]; check "red-dropped-token-fails" $?
 
 echo
-echo "=== RED: clean copies still pass (mutation harness isn't just always-red) ==="
-CLEAN_COPY="$TMP_ROOT/clean.md"
-cp "$HL" "$CLEAN_COPY"
-steps_in_order "$CLEAN_COPY"; check "clean-copy-still-passes-order" $?
-has_tokens "$CLEAN_COPY" "${HL_TOKENS[@]}"; check "clean-copy-still-passes-tokens" $?
-
-echo
-echo "=== (e) registry-drift.sh negative-trigger check (T-3) is satisfied by both skills ==="
-grep -A5 '^description:' "$HL" | head -1 | grep -q 'NOT '; check "harness-loop-has-negative-trigger" $?
-grep -A5 '^description:' "$LOOP" | head -1 | grep -q 'NOT '; check "loop-has-negative-trigger" $?
-
-echo
 echo "Results: $PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

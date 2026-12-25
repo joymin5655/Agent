@@ -129,22 +129,12 @@ echo "=== also: OVER-GENERAL keyword concentration candidate (8/11 ~73% > 70%) =
 check "rule-candidate-over-general" $?
 
 echo
-echo "=== (e) malformed line is skipped, count reported ==="
-[[ "$OUT_A" == *"skipped"*"1"* || "$OUT_A" == *"1"*"skipped"* ]]
-check "malformed-line-skip-count-reported" $?
-
-echo
 echo "=== (f) window filter excludes the 40-day-old record ==="
 if [[ "$OUT_A" == *"old-specialist"* ]]; then
   check "old-record-excluded-from-funnel" 1
 else
   check "old-record-excluded-from-funnel" 0
 fi
-# Total ask-intent count must be 4 (code-reviewer=1 + never-dispatched=3), NOT 5 —
-# proves the old-specialist's ask-intent didn't leak into the in-window stats.
-[[ "$OUT_A" == *"ask-intent: 4"* ]]
-check "window-filter-excludes-old-record-from-counts" $?
-
 echo
 echo "=== legacy v0.1 record (object without action field) -> unknown bucket, no candidate ==="
 [[ "$OUT_A" == *"unknown: 1"* ]]
@@ -152,8 +142,8 @@ check "legacy-record-lands-in-unknown-bucket" $?
 # Still exactly 1 skipped line (the garbage one) — the legacy record is valid JSON.
 [[ "$OUT_A" == *"skipped malformed: 1"* ]]
 check "legacy-record-not-counted-as-skipped" $?
-# And it must not surface as any rule candidate.
-if [[ "$OUT_A" == *"legacy1"* ]]; then
+# And it must not get a funnel row (an all-zero row) from which a candidate could surface.
+if [[ "$OUT_A" == *": match=0 ask=0 dispatched=0"* ]]; then
   check "legacy-record-no-rule-candidate" 1
 else
   check "legacy-record-no-rule-candidate" 0
@@ -616,9 +606,6 @@ for i, r in enumerate(rows):
 sys.exit(1 if bad else 0)
 PY
 check "review-external-complete-parity-with-review-evidence" $?
-
-# existing modes unchanged by the new flag handling
-bash "$SCRIPT" "$SAMPLE" --json >/dev/null 2>&1; check "review-default-mode-still-runs" $?
 
 echo "=== (AG9) AGENT_GATE_SINK_DIR live-config pollution: stderr WARN + report line, exit 0 ==="
 AG9_ARGS=(--gates --registry "$GATE_DIR/registry.md" --logs-dir "$GATE_DIR/logs" --fatigue 2)

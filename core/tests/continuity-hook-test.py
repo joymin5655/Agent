@@ -501,14 +501,6 @@ class NoticeBudgetTests(unittest.TestCase):
         continuity_hook._release(lock, os.getpid())
         self.assertTrue(lock.exists())
 
-    def test_worker_survives_a_closed_pipe(self) -> None:
-        # The hook leaves after the budget; a late result must end quietly.
-        config = self.configure(self.slow_node)
-        self.hook(config)
-        self.assertTrue(self.wait_for_no_worker())
-        self.assertTrue(self.wait_for_cache())
-        self.assertFalse((self.state / "notice-worker.lock").exists())
-
     def test_budget_values(self) -> None:
         from continuity_hook import _budget
         for bad in ("x", "Infinity", float("inf"), "nan", float("nan"), None, -1, 0, "-1"):

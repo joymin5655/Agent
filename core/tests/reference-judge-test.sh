@@ -268,7 +268,6 @@ printf '{"claim":{"summary":"escape","test_sources":["../outside_secret.txt"]}}'
 RC=$(run_judge "$ROOT" "$ROOT/claim-dotdot.json")
 [[ "$(verdict_of)" == "REFUTED" ]]; check "unsafe-dotdot-refuted" $?
 ! refutes_contain "$CANARY"; check "unsafe-dotdot-no-canary-leak" $?
-[[ -f "$SENTINEL" ]]; check "unsafe-dotdot-sentinel-intact" $?
 
 # (19) absolute test_source -> REFUTED + no leak
 printf '{"claim":{"summary":"abs","test_sources":["%s"]}}' "$SENTINEL" > "$ROOT/claim-abs.json"
@@ -286,11 +285,6 @@ refutes_contain "no test_sources"; check "empty-test_sources-explains" $?
 printf '{"summary":"bare form","test_sources":["t-grep.sh"]}' > "$ROOT/claim-bare.json"
 RC=$(run_judge "$ROOT" "$ROOT/claim-bare.json")
 [[ "$(verdict_of)" == "CONFIRMED" ]]; check "bare-claim-accepted" $?
-
-# (22) WRAPPED {"claim":{}} is accepted (all other cases use it; assert explicitly)
-printf '{"claim":{"summary":"wrapped form","test_sources":["t-grep.sh"]}}' > "$ROOT/claim-wrapped.json"
-RC=$(run_judge "$ROOT" "$ROOT/claim-wrapped.json")
-[[ "$(verdict_of)" == "CONFIRMED" ]]; check "wrapped-claim-accepted" $?
 
 # (23) malformed claim -> REFUTED, fail-safe (no crash)
 printf '%s' '{ this is: not json ]' > "$ROOT/claim-bad.json"

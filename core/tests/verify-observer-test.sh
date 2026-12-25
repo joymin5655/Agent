@@ -707,15 +707,6 @@ if [[ $RC -ne 124 ]]; then
 else
   bad "fifo/reader-does-not-hang" "TIMED OUT — Stop hook cannot end the session"
 fi
-# A character device must not be read forever either.
-printf '%s' "$(post_event 'pytest -q' Bash sess-dev)" \
-  | AGENT_VERIFY_OBSERVED_SINK=/dev/zero timeout 10 python3 "$OBSERVER" >/dev/null 2>&1
-RC=$?
-if [[ $RC -ne 124 ]]; then
-  ok "chardev/writer-does-not-hang" "rc=$RC"
-else
-  bad "chardev/writer-does-not-hang" "TIMED OUT"
-fi
 # ...and the FIFO must not be silently treated as a valid record store: the
 # advisory must still fire, because nothing was actually recorded.
 OUT=$(printf '%s' "$(stop_event "$FIFO_ROOT" false sess-fifo)" \

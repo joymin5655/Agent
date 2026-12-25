@@ -36,8 +36,15 @@ echo "  framework root: $FRAMEWORK_ROOT"
 
 # Test 1 — missing hook silent no-op
 echo "[T1] missing hook silent no-op..."
-OUT=$(echo '{"event":"PreToolUse"}' | "$ADAPTER" nonexistent-hook.sh 2>&1 || true)
-check "T1 missing hook returns empty" "" "$OUT"
+RC=0
+OUT=$(echo '{"event":"PreToolUse"}' | "$ADAPTER" nonexistent-hook.sh 2>&1) || RC=$?
+if [[ "$RC" -eq 0 && -z "$OUT" ]]; then
+    echo "  ✓ T1 missing hook returns empty"
+    PASS=$((PASS + 1))
+else
+    echo "  ✗ T1 missing hook not silent: rc=$RC out=$OUT"
+    FAIL=$((FAIL + 1))
+fi
 
 # Test 2 — pre-tool-guard.sh deny secrets/ Bash access
 echo "[T2] pre-tool-guard.sh — deny secrets/ access..."
