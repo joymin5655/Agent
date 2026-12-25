@@ -119,12 +119,12 @@ fields marked LIVE below are read at runtime through `core/hooks/hook_config.py`
 **Extension-only.** A live field can only ADD to a hook's built-in behaviour: patterns are
 unioned with the built-ins, `decision` is `max(consumer floor, declared)` (it never lowers
 anything, and `deny` appears only when you write it), and `resources.<name>.triggers` are consulted
-only when no built-in trigger matched. Without PyYAML the `.yml` is skipped with a stderr warning
-and the built-ins apply (`.json` still works); the one exception stays `risk_areas.secrets.paths`,
-which fails closed (P1-9). A regex that is invalid, longer than 200 chars, nested-quantified or
-matches the empty string is ignored with a warning, and matching is time-bounded. Schema and
-per-consumer behaviour: [`hook-config.md`](hook-config.md). `check-hardcoding.py`'s exempt-globs
-are still hardcoded in the script (`hardcoding:` is documentation only).
+only when no built-in trigger matched. Without PyYAML, or when it does not parse, the `.yml` is
+skipped with a stderr warning and the built-ins apply (`.json` still works); the one exception stays
+`risk_areas.secrets.paths`, which fails closed (P1-9). A regex that is invalid, longer than 200
+chars, nested-quantified or matches the empty string is ignored with a warning, and matching is
+time-bounded. Schema and per-consumer behaviour: [`hook-config.md`](hook-config.md).
+`check-hardcoding.py`'s exempt-globs are still hardcoded in the script (`hardcoding:` is documentation only).
 
 ---
 

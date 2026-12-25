@@ -147,6 +147,14 @@ ptg_expect "noyaml-secrets-failclosed-unchanged" "$P" 'cat config/app.json' deny
 P=$(mkproj ptg-c2)
 printf '{"risk_areas":{"data":{"pattern":"^db/migrations/.*\\\\.sql$"}}}' > "$P/.agent/hook-config.json"
 ptg_expect "noyaml-json-config-still-consumed"   "$P" 'git add db/migrations/001.sql' ask "$NOYAML"
+# a yml that does not parse: the same built-in behaviour, with a warning that names the cause
+if python3 -c 'import yaml' 2>/dev/null; then
+  P=$(mkproj ptg-c3); printf 'risk_areas:\n  data:\n\tpattern: "^db/"\n' > "$P/.agent/hook-config.yml"
+  ptg "$P" 'touch db/migrations/001.sql'
+  [[ "$PTG_DEC" == allow && "$PTG_ERR" == *"does not parse"* && "$PTG_ERR" != *PyYAML* ]]
+  check "broken-yml-pattern-inactive-and-warned (allow)" $?
+  ptg_expect "broken-yml-builtin-drop-still-ask" "$P" 'psql -c "DROP TABLE t"' ask
+fi
 
 echo
 echo "=== (D) pre-tool-guard: invalid regex ignored + warned; good sibling kept ==="

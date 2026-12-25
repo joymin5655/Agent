@@ -34,12 +34,14 @@ TOOL_NAME=$(printf '%s' "$INPUT" | jq -r '.tool_name // .tool // ""')
 
 # Match only the 3 sandbox-execute tools (other context-mode tools are read-only / safe)
 TARGET=""
+STATEMENTS=""  # TARGET with the code on lines of its own, where it is not already
 case "$TOOL_NAME" in
   *context-mode__ctx_execute|*context_mode__ctx_execute)
     TARGET=$(printf '%s' "$INPUT" | jq -r '.tool_input.code // ""')
     ;;
   *context-mode__ctx_execute_file|*context_mode__ctx_execute_file)
     TARGET=$(printf '%s' "$INPUT" | jq -r '"\(.tool_input.path // "") \(.tool_input.code // "")"')
+    STATEMENTS=$(printf '%s' "$INPUT" | jq -r '"\(.tool_input.path // "")\n\(.tool_input.code // "")"')
     ;;
   *context-mode__ctx_batch_execute|*context_mode__ctx_batch_execute)
     TARGET=$(printf '%s' "$INPUT" | jq -r '[.tool_input.commands[]?.command // ""] | join(" || ")')
@@ -53,6 +55,46 @@ if [[ -z "$TARGET" ]]; then
   exit 0
 fi
 
+# Production secrets by environment variable name, and the spellings that read one: $NAME, ${NAME}
+# (with a default, a slice or a trim too), Python os.environ["NAME"] / .get("NAME") / os.getenv("NAME"),
+# JavaScript process.env.NAME / process.env["NAME"]. Not a read: ${NAME:+set} (is it set), ${#NAME} (its
+# length), a longer name that starts with NAME, code that assigns the variable, and what
+# strip_non_reads takes out. Not seen: a name built at run time, and code that takes the whole environment
+# (const { NAME } = process.env).
+ENV_NAME='(AWS_SECRET_ACCESS_KEY|GCP_SERVICE_ACCOUNT_KEY|CLOUDFLARE_API_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|STRIPE_SECRET_KEY|GITHUB_TOKEN|SUPABASE_SERVICE_ROLE_KEY)'
+ENV_QUOTED="[[:space:]]*[\"'\`]${ENV_NAME}[\"'\`]"
+ENV_INDEX='\['"${ENV_QUOTED}"'[[:space:]]*\]'
+NOT_ASSIGNED='([^A-Za-z0-9_$=[:space:]]|==|$|[[:space:]]+([^=[:space:]]|==|$))'
+ENV_READ='\$'"${ENV_NAME}"
+ENV_READ+='|\$\{'"${ENV_NAME}"'([^A-Za-z0-9_+:]|:[^+])'
+ENV_READ+="|environ[[:space:]]*${ENV_INDEX}${NOT_ASSIGNED}"
+ENV_READ+='|(environ[[:space:]]*\.[[:space:]]*get|getenv)[[:space:]]*\('"${ENV_QUOTED}"
+ENV_READ+='|process\.env\??\.'"${ENV_NAME}${NOT_ASSIGNED}"
+ENV_READ+='|process\.env(\?\.)?'"${ENV_INDEX}${NOT_ASSIGNED}"
+
+# strip_non_reads <code>: the code without the statements that name a variable and give its value to nobody:
+#   : "${A:?}" "${B:?why}"            the `:` command that checks variables are set (a message with an
+#                                     expansion in it stays: it is printed)
+#   del os.environ["A"], delete process.env.A
+#   os.environ["A"]: str = "x"        an annotated assignment
+#   process.env.A ??= "x"             (||=, &&=) as a statement; inside an expression its value is read
+# Lines that end in a backslash are joined first. On a sed failure the code comes back whole.
+COMMAND_WORD='(^|[;&|({`])[[:space:]]*((then|do|else|elif|if|while|until|!)[[:space:]]+)*'
+REQUIRED_CHECK='"?\$\{[A-Za-z_][A-Za-z0-9_]*:?\?[^}$`]*\}"?[[:space:]]*'
+ANY_INDEX="\\[[[:space:]]*[\"'\`][A-Za-z0-9_]+[\"'\`][[:space:]]*\\]"
+PY_VARIABLE='(os[[:space:]]*\.[[:space:]]*)?environ[[:space:]]*'"$ANY_INDEX"
+JS_VARIABLE='process\.env(\.[A-Za-z_][A-Za-z0-9_]*|'"$ANY_INDEX"')'
+strip_non_reads() {
+  printf '%s\n' "$1" | LC_ALL=C sed -E \
+    -e ':join' -e '/\\$/{' -e '$!{' -e 'N' -e 's/\\\n/ /' -e 'b join' -e '}' -e '}' \
+    -e "s/${COMMAND_WORD}:[[:space:]]+(${REQUIRED_CHECK})+/\\1 /g" \
+    -e "s/(^|[^A-Za-z0-9_.])del[[:space:]]+${PY_VARIABLE}([[:space:]]*,[[:space:]]*${PY_VARIABLE})*/\\1 /g" \
+    -e "s/(^|[^A-Za-z0-9_.\$])delete[[:space:]]+${JS_VARIABLE}/\\1 /g" \
+    -e "s/(^|;)[[:space:]]*${PY_VARIABLE}[[:space:]]*:[[:space:]]*[A-Za-z_][]A-Za-z0-9_.[]*[[:space:]]*=([^=]|\$)/\\1 /g" \
+    -e "s/(^|[;)}]|(^|[^\$])\\{)[[:space:]]*${JS_VARIABLE}[[:space:]]*(\\?\\?|\\|\\||&&)=/\\1 /g" \
+    2>/dev/null || printf '%s\n' "$1"
+}
+
 REASON=""
 if echo "$TARGET" | grep -qE '(^|[;&|`(])\s*(npx|pnpm|npm exec)?\s*(supabase|prisma|knex)\s+(db\s+push|migration\s+(up|apply)|migrate\s+(up|deploy))'; then
   REASON="R4 production-db (DB migration command)"
@@ -62,11 +104,11 @@ elif echo "$TARGET" | grep -qE '(supabase|firebase|vercel|netlify)\s+functions?\
   REASON="R4 edge-function-deploy (serverless function deploy)"
 elif echo "$TARGET" | grep -qE '(wrangler\s+(pages|workers)\s+deploy|fly\s+deploy|vercel\s+--prod|netlify\s+deploy\s+--prod|gh\s+workflow\s+run\s+[^ ]*deploy)'; then
   REASON="R4 production-deploy (production deploy command)"
-elif echo "$TARGET" | grep -qE '(^|[[:space:]/=])secrets/'; then
+elif echo "$TARGET" | grep -qE "(^|[[:space:]/=\"'])secrets/"; then
   REASON="secrets/ path reference"
 elif echo "$TARGET" | grep -qE '(\.\s|source\s)[^|;&]*(/\.env(\.|$|\s)|\.env\b)'; then
   REASON="source .env (token plaintext exposure risk)"
-elif echo "$TARGET" | grep -qE '\$(AWS_SECRET_ACCESS_KEY|GCP_SERVICE_ACCOUNT_KEY|CLOUDFLARE_API_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|STRIPE_SECRET_KEY|GITHUB_TOKEN|SUPABASE_SERVICE_ROLE_KEY)'; then
+elif echo "$TARGET" | grep -qE "$ENV_READ" && strip_non_reads "${STATEMENTS:-$TARGET}" | grep -qE "$ENV_READ"; then
   REASON="production secret env var reference"
 fi
 

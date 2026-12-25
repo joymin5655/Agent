@@ -32,7 +32,9 @@ risk_areas:
 
   secrets:
     # LIVE — Files / patterns that constitute secret leak. ALWAYS deny — no override.
-    # (read by the Bash guard 11b and tdd-guard; fails closed without PyYAML — P1-9.)
+    # (read by the Bash guard 11b and tdd-guard; fails closed without PyYAML or when this file
+    # does not parse — P1-9.) A glob may start with a wildcard ('**/*.pem'); one that names nothing
+    # ('*', '**') is ignored with a warning.
     paths:
       - 'secrets/**'
       - '.env'
