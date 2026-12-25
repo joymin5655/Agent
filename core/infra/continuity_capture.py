@@ -88,9 +88,11 @@ def _is_json(text: str) -> bool:
 
 def _values(text: str) -> Iterator[tuple[int, int]]:
     """Where each name's own value is, also when the value before it ran on over that name."""
-    for url in _URL_SECRET.finditer(text):
-        yield url.span("value")
+    parameters = {url.start("value"): url.span("value") for url in _URL_SECRET.finditer(text)}
+    yield from parameters.values()
     for name in _ASSIGNED.finditer(text):
+        if name.end() in parameters:
+            continue  # a parameter of an address ends at & or #
         for form in (_QUOTED, _ESCAPED, _WORD, _BARE):
             value = form.match(text, name.end())
             if value:
