@@ -3593,7 +3593,7 @@ PY
       if [[ "$_EXTRA_SECRET_AT" == *" yaml" ]]; then
         _HC_LOG="YAML does not parse"
         _HC_WHY="the file does not parse as a YAML mapping"
-        _HC_FIX="correct the YAML of .agent/hook-config.yml with the file editing tools (a tab in the indentation and an unclosed quote or bracket are the usual causes), then retry."
+        _HC_FIX="correct the YAML of .agent/hook-config.yml with the file editing tools (the usual causes: a tab in the indentation, an unclosed quote or bracket, an entry that starts with * and has no quotes), then retry."
       else
         _HC_LOG="PyYAML missing"
         _HC_WHY="PyYAML is not installed"

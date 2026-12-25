@@ -433,6 +433,8 @@ run_case "j-ctl-cont-ls-allow"       "$PROOT" $'ls -la \\\n  vault/'            
 run_case "j-ctl-next-line-allow"     "$PROOT" $'cat README.md\nls vault/'                   allow
 PYTHONPATH="$NOYAML" run_case "j-noyaml-cont-install-deny" "$PROOT" $'install \\\n  vault/k /tmp/y' deny
 PYTHONPATH="$NOYAML" run_case "j-noyaml-cont-in-word-deny" "$PROOT" $'instal\\\nl vault/k /tmp/y' deny
+PYTHONPATH="$NOYAML" run_case "j-noyaml-cont-verb-deny"    "$PROOT" $'cat\\\n f'                     deny
+PYTHONPATH="$NOYAML" run_case "j-noyaml-cont-xargs-deny"   "$PROOT" $'ls | \\\n  xargs file'          deny
 
 echo
 echo "=== (k) a hook-config.yml that does not parse fails CLOSED when it declares risk_areas ==="
@@ -455,6 +457,16 @@ else
     printf '%s\n' "$broken" > "$PROOT_K/.agent/hook-config.yml"
     run_case "k-broken-[${broken%%$'\n'*}]-deny" "$PROOT_K" 'cat vault/prod.key'            deny
   done
+  # saved as UTF-16 the file does not parse, and its text has a NUL behind every letter
+  python3 -I -c 'import sys; open(sys.argv[1], "wb").write("risk_areas: {secrets: {paths: [vault/**]}}\n".encode("utf-16"))' \
+    "$PROOT_K/.agent/hook-config.yml"
+  run_case "k-broken-[UTF-16]-deny"    "$PROOT_K" 'cat vault/prod.key'                      deny
+  # an entry that starts with * needs quotes in YAML, and the message says so
+  printf 'risk_areas:\n  secrets:\n    paths:\n      - *.pem\n' > "$PROOT_K/.agent/hook-config.yml"
+  K_OUT=$(printf '%s' '{"tool_name":"Bash","tool_input":{"command":"cat server.pem"}}' \
+    | AGENT_PROJECT_DIR="$PROOT_K" bash "$HOOK" 2>/dev/null)
+  [[ "$K_OUT" == *"does not parse"* && "$K_OUT" == *"starts with * and has no quotes"* ]]
+  check "k-reason-names-the-unquoted-star" $?
   # JSON-declared paths stay enforced next to a broken yml
   echo '{"risk_areas":{"secrets":{"paths":["keys/**"]}}}' > "$PROOT_K/.agent/hook-config.json"
   run_case "k-broken-yml-json-path-deny" "$PROOT_K" 'cat keys/a'                            deny
@@ -519,6 +531,15 @@ run_case "l-dot-slash-deny"          "$PROOT_L" 'cat x.p12'                     
 run_case "l-prefix-still-deny"       "$PROOT_L" 'cat vault/k'                               deny
 run_case "l-prefix-xargs-deny"       "$PROOT_L" 'echo vault/k|xargs file'                   deny
 run_case "l-ctl-plain-allow"         "$PROOT_L" 'cat a/deep/note.txt'                       allow
+# `*` and `?` stay inside one path component, `**` crosses them
+run_case "l-ctl-question-slash-allow" "$PROOT_L" 'cat a/deep//ey.txt'                       allow
+globs '**/conf*.bin' '**/top/**/leaf.txt' '**/one/*/leaf.md'
+run_case "l-star-deny"               "$PROOT_L" 'cat etc/conf1.bin'                         deny
+run_case "l-ctl-star-slash-allow"    "$PROOT_L" 'cat etc/conf/x.bin'                        allow
+run_case "l-two-stars-deny"          "$PROOT_L" 'cat top/a/b/leaf.txt'                      deny
+run_case "l-two-stars-none-deny"     "$PROOT_L" 'cat top/leaf.txt'                          deny
+run_case "l-star-component-deny"     "$PROOT_L" 'cat one/a/leaf.md'                         deny
+run_case "l-ctl-star-component-allow" "$PROOT_L" 'cat one/a/b/leaf.md'                      allow
 # a wildcard-first glob starts at a path component: the end of a longer name is another file
 DOTENV=".e""nv"
 globs "**/$DOTENV" '**/id_rsa' '**/private/**' './?.crt'

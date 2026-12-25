@@ -15,8 +15,9 @@ exception: if that `.yml` declares `risk_areas`, the Bash guard fails closed and
 denies read/copy/upload commands, plus any command containing one of those verbs as a
 substring (e.g. `git add .`), until PyYAML is installed (P1-9). The same happens when
 PyYAML is there but the `.yml` does not parse (a syntax error, or no mapping at the top):
-the message says so, and the file has to be corrected with the file editing tools. A
-missing or empty file, or a broken one that does not mention `risk_areas`, closes nothing.
+the message says so, and the file has to be corrected with the file editing tools. (An
+entry that starts with `*` needs quotes in YAML.) A missing or empty file, or a broken one
+that does not mention `risk_areas`, closes nothing.
 
 ## Secret paths — `risk_areas.secrets.paths`
 

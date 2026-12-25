@@ -59,8 +59,8 @@ fi
 # (with a default, a slice or a trim too), Python os.environ["NAME"] / .get("NAME") / os.getenv("NAME"),
 # JavaScript process.env.NAME / process.env["NAME"]. Not a read: ${NAME:+set} (is it set), ${#NAME} (its
 # length), a longer name that starts with NAME, code that assigns the variable, and what
-# strip_non_reads takes out. Not seen: a name built at run time, and code that takes the whole environment
-# (const { NAME } = process.env).
+# strip_non_reads takes out. Not seen: a name built at run time, a call split over lines inside its
+# brackets, os.environ.pop("NAME"), and code that takes the whole environment (const { NAME } = process.env).
 ENV_NAME='(AWS_SECRET_ACCESS_KEY|GCP_SERVICE_ACCOUNT_KEY|CLOUDFLARE_API_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|STRIPE_SECRET_KEY|GITHUB_TOKEN|SUPABASE_SERVICE_ROLE_KEY)'
 ENV_QUOTED="[[:space:]]*[\"'\`]${ENV_NAME}[\"'\`]"
 ENV_INDEX='\['"${ENV_QUOTED}"'[[:space:]]*\]'

@@ -416,6 +416,12 @@ def load_risk_area_secret_globs(repo_root: str, warnings: "list | None" = None) 
     return out
 
 
+def _mentions(path: str, key: str) -> bool:
+    """Whether the raw text of a file holds `key`. A file saved as UTF-16 has NULs between the letters."""
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        return key in f.read().replace("\0", "")
+
+
 def risk_areas_problem(repo_root: str) -> str:
     """Why the `risk_areas` of `.agent/hook-config.yml` cannot be known (P1-9): "pyyaml" when
     PyYAML is unavailable, "yaml" when the file does not parse, "" when they can be (or the file
@@ -437,8 +443,7 @@ def risk_areas_problem(repo_root: str) -> str:
             problem = "pyyaml"
         elif _parse_yaml(yml_path)[1]:
             return ""
-        with open(yml_path, "r", encoding="utf-8", errors="replace") as f:
-            return problem if "risk_areas" in f.read() else ""
+        return problem if _mentions(yml_path, "risk_areas") else ""
     except Exception:
         return problem
 
@@ -623,8 +628,7 @@ def _config_docs(repo_root, key, warnings):
             docs.append(doc)
         else:
             try:
-                with open(yml_path, "r", encoding="utf-8", errors="replace") as f:
-                    declared = key in f.read()
+                declared = _mentions(yml_path, key)
             except Exception:
                 declared = True
             if declared and usable:
