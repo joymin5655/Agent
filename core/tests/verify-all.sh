@@ -64,6 +64,12 @@
 #            set, with no overlap. Flags combine in any order. No flag = the full run,
 #            unchanged.
 #
+#   --jobs N      run up to N checks at once (default 1 = one after another, unchanged). Checks
+#            start heaviest first (same weights file) and each is reported, whole, when it ends, so
+#            report lines come in completion order. Each gets its own TMPDIR, HOME (with a copy of
+#            ~/.gitconfig) and agent log sinks. N is also exported as TEST_PARTS (unless set), which
+#            the longest batteries use to split themselves (core/tests/lib/parts.sh).
+#
 # Internal test seams:
 #   VERIFY_ALL_TESTS_DIR   override the core/tests glob source
 #                          (default $REPO_ROOT/core/tests).
@@ -91,6 +97,7 @@
 #   bash core/tests/verify-all.sh --list   # print the check labels only
 #   bash core/tests/verify-all.sh --shard 2/4          # run shard 2 of 4
 #   bash core/tests/verify-all.sh --shard 2/4 --list   # print shard 2's labels only
+#   bash core/tests/verify-all.sh --jobs 4             # four checks at a time
 #   VERIFY_ALL_ENV=ci bash core/tests/verify-all.sh    # the CI profile (gitleaks excused)
 set -u
 
@@ -121,12 +128,24 @@ parse_shard() {
   fi
 }
 
+parse_jobs() {
+  if ! [[ "$1" =~ ^[0-9]{1,3}$ ]] || [[ $((10#$1)) -lt 1 ]]; then
+    die_usage "--jobs expects an integer >= 1 (got '$1')"
+  fi
+  JOBS=$((10#$1))
+}
+
 LIST_ONLY=0
+JOBS=1
 SHARD_K=0
 SHARD_N=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --list) LIST_ONLY=1; shift ;;
+    --jobs)
+      [[ $# -ge 2 ]] || die_usage "--jobs requires a number"
+      parse_jobs "$2"; shift 2 ;;
+    --jobs=*) parse_jobs "${1#--jobs=}"; shift ;;
     --shard|--shard=*)
       [[ $SHARD_N -eq 0 ]] || die_usage "--shard given more than once"
       if [[ "$1" == "--shard" ]]; then
@@ -135,7 +154,7 @@ while [[ $# -gt 0 ]]; do
       else
         parse_shard "${1#--shard=}"; shift
       fi ;;
-    *) die_usage "unknown argument '$1' (usage: verify-all.sh [--list] [--shard K/N])" ;;
+    *) die_usage "unknown argument '$1' (usage: verify-all.sh [--list] [--shard K/N] [--jobs N])" ;;
   esac
 done
 
@@ -309,7 +328,18 @@ fi
 
 # --- run every check, report each, tally ---
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+cleanup() {
+  local t
+  if [[ -f "$WORK/job-tmps" ]]; then
+    while IFS= read -r t; do rm -rf "$t"; done < "$WORK/job-tmps"
+  fi
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+# seams the caller set itself stay shared by every job under --jobs
+CALLER_LOGS="${AGENT_LOGS_DIR:-}"
+CALLER_WORKERS="${AGENT_WORKERS_DIR:-}"
+CALLER_SINK="${AGENT_GATE_SINK_DIR:-}"
 # checks that run call-worker.sh must not append to the real ~/.agent logs; a caller-set
 # seam wins so a test can still point them elsewhere
 export AGENT_LOGS_DIR="${AGENT_LOGS_DIR:-$WORK/agent-logs}"
@@ -358,31 +388,24 @@ skip_or_fail() {
   fi
 }
 
-i=0
-n=${#LABELS[@]}
-while [[ $i -lt $n ]]; do
-  label="${LABELS[$i]}"
-  cmd="${CMDS[$i]}"
-  i=$((i + 1))
-
-  # gitleaks: present -> run; absent -> loud SKIP (not a failure, not silent) — or a FAIL when the
-  # profile pins it (a developer machine; CI's own secret-scan job is the enforcer there).
-  if [[ "$cmd" == "@gitleaks@" ]]; then
-    if command -v gitleaks >/dev/null 2>&1; then
-      cmd="gitleaks detect --no-git --source $(printf '%q' "$REPO_ROOT") --config $(printf '%q' "$REPO_ROOT/gitleaks.toml")"
-    else
-      skip_or_fail "$label" "gitleaks not installed"
-      continue
-    fi
+# resolve_cmd <index> — set `label` and `cmd`. gitleaks: present -> run; absent -> loud SKIP (not
+# a failure, not silent) — or a FAIL when the profile pins it (a developer machine; CI's own
+# secret-scan job is the enforcer there). Returns 1 when there is nothing to run.
+resolve_cmd() {
+  label="${LABELS[$1]}"
+  cmd="${CMDS[$1]}"
+  [[ "$cmd" == "@gitleaks@" ]] || return 0
+  if ! command -v gitleaks >/dev/null 2>&1; then
+    skip_or_fail "$label" "gitleaks not installed"
+    return 1
   fi
+  cmd="gitleaks detect --no-git --source $(printf '%q' "$REPO_ROOT") --config $(printf '%q' "$REPO_ROOT/gitleaks.toml")"
+}
 
-  start=$(date +%s)
-  # Subshell isolation: the sub-script's set -e / traps / exit stay contained;
-  # we only observe its exit status and captured output.
-  ( eval "$cmd" ) >"$OUTFILE" 2>&1
-  rc=$?
-  end=$(date +%s)
-  dur=$((end - start))
+# report_check <label> <exit> <seconds> <output-file> — judge one finished check and tally it
+report_check() {
+  local label="$1" rc="$2" dur="$3" out="$4"
+  local declared_skip=0 first_line="" nonempty_count reason
 
   # A check is SKIPPED only if it exits 2 *and* declares the skip on its FIRST
   # non-empty line of output. All three halves matter:
@@ -405,11 +428,9 @@ while [[ $i -lt $n ]]; do
   # inapplicability, and it falls through to FAIL where the tail explains it.
   # A battery that must skip only part of itself reports that in its own tally
   # and exits 0 or 1; it does not get to claim the whole check was inapplicable.
-  declared_skip=0
-  first_line=""
   if [[ $rc -eq 2 ]]; then
-    nonempty_count="$(grep -cv '^[[:space:]]*$' "$OUTFILE" 2>/dev/null || true)"
-    first_line="$(grep -m1 -v '^[[:space:]]*$' "$OUTFILE" 2>/dev/null)"
+    nonempty_count="$(grep -cv '^[[:space:]]*$' "$out" 2>/dev/null || true)"
+    first_line="$(grep -m1 -v '^[[:space:]]*$' "$out" 2>/dev/null)"
     if [[ "${nonempty_count:-0}" -eq 1 && "$first_line" =~ ^SKIP([[:space:]]|:|$) ]]; then
       declared_skip=1
     fi
@@ -431,10 +452,102 @@ while [[ $i -lt $n ]]; do
     passed=$((passed + 1))
   else
     printf 'FAIL  %s\n' "$label"
-    tail -n 15 "$OUTFILE" | sed 's/^/    /'
+    tail -n 15 "$out" | sed 's/^/    /'
     failed=$((failed + 1))
   fi
-done
+}
+
+run_serial() {
+  local i start rc label cmd
+  for ((i = 0; i < ${#LABELS[@]}; i++)); do
+    resolve_cmd "$i" || continue
+    start=$(date +%s)
+    # Subshell isolation: the sub-script's set -e / traps / exit stay contained;
+    # we only observe its exit status and captured output.
+    ( eval "$cmd" ) >"$OUTFILE" 2>&1
+    rc=$?
+    report_check "$label" "$rc" $(($(date +%s) - start)) "$OUTFILE"
+  done
+}
+
+# start_job <index> <cmd> — run one check in the background, isolated; `done` appears when it ends
+start_job() {
+  local dir="$WORK/job-$1" tmp
+  mkdir -p "$dir/home"
+  [[ ! -f "${HOME:-}/.gitconfig" ]] || cp "$HOME/.gitconfig" "$dir/home/.gitconfig"
+  # a sibling of the other temp dirs, not nested under WORK: batteries read the depth of TMPDIR
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/va.XXXXXX")" || die_usage "cannot create a job temp dir"
+  printf '%s\n' "$tmp" >> "$WORK/job-tmps"
+  (
+    export TMPDIR="$tmp" HOME="$dir/home"
+    [[ -n "$CALLER_LOGS" ]] || export AGENT_LOGS_DIR="$dir/agent-logs"
+    [[ -n "$CALLER_WORKERS" ]] || export AGENT_WORKERS_DIR="$dir/agent-workers"
+    if [[ -z "$CALLER_SINK" ]]; then
+      export AGENT_GATE_SINK_DIR="$dir/gate-sink" AGENT_GATE_SINK_TEST_RUN="$dir/gate-sink"
+    fi
+    start=$(date +%s)
+    ( eval "$2" ) >"$dir/out" 2>&1
+    rc=$?
+    printf '%s %s\n' "$rc" $(($(date +%s) - start)) >"$dir/done.tmp"
+    mv "$dir/done.tmp" "$dir/done"
+  ) </dev/null &
+}
+
+run_parallel() {
+  local order next=0 total i idx label cmd rc dur dir
+  local pids=() idxs=() keep_pids keep_idxs
+  export TEST_PARTS="${TEST_PARTS:-$JOBS}"
+  # pip --user packages must stay importable under the per-job HOME
+  PYTHONUSERBASE="${PYTHONUSERBASE:-$(python3 -m site --user-base 2>/dev/null)}"
+  [[ -z "$PYTHONUSERBASE" ]] || export PYTHONUSERBASE
+  # heaviest first, so a long check does not start last and set the wall time on its own
+  order=()
+  while read -r idx; do order+=("$idx"); done < <(
+    { for label in ${LABELS[@]+"${LABELS[@]}"}; do printf '%s\n' "$label"; done; } \
+    | awk -v wfile="$WEIGHTS_FILE" '
+        BEGIN {
+          while ((getline line < wfile) > 0) {
+            if (line ~ /^[ \t]*(#|$)/) continue
+            m = split(line, f, /[ \t]+/)
+            if (m >= 2 && f[2] ~ /^[0-9]+(\.[0-9]+)?$/) w[f[1]] = f[2] + 0
+          }
+        }
+        { print (($0 in w) ? w[$0] : 1), NR - 1 }' \
+    | sort -k1,1nr -k2,2n | awk '{ print $2 }'
+  )
+  total=${#order[@]}
+  while [[ $next -lt $total || ${#pids[@]} -gt 0 ]]; do
+    while [[ $next -lt $total && ${#pids[@]} -lt $JOBS ]]; do
+      idx=${order[$next]}
+      next=$((next + 1))
+      resolve_cmd "$idx" || continue
+      start_job "$idx" "$cmd"
+      pids+=("$!")
+      idxs+=("$idx")
+    done
+    sleep 0.2
+    keep_pids=()
+    keep_idxs=()
+    for ((i = 0; i < ${#pids[@]}; i++)); do
+      idx=${idxs[$i]}
+      dir="$WORK/job-$idx"
+      # liveness first, then the marker: a job ending between the two tests is seen next round
+      if kill -0 "${pids[$i]}" 2>/dev/null && [[ ! -f "$dir/done" ]]; then
+        keep_pids+=("${pids[$i]}")
+        keep_idxs+=("$idx")
+        continue
+      fi
+      wait "${pids[$i]}" 2>/dev/null
+      rc=137 dur=0   # no marker = the job was killed from outside: a failure
+      [[ ! -f "$dir/done" ]] || read -r rc dur < "$dir/done"
+      report_check "${LABELS[$idx]}" "$rc" "$dur" "$dir/out"
+    done
+    pids=(${keep_pids[@]+"${keep_pids[@]}"})
+    idxs=(${keep_idxs[@]+"${keep_idxs[@]}"})
+  done
+}
+
+if [[ $JOBS -gt 1 ]]; then run_parallel; else run_serial; fi
 
 # Pinned labels that are not in the check set at all (judged before sharding, see above).
 for ml in ${MUST_MISSING[@]+"${MUST_MISSING[@]}"}; do

@@ -92,6 +92,10 @@
 # Exit 0: all pass. Exit 1: one or more failures.
 # shellcheck disable=SC2016  # fixtures are literal command lines; their $ must not expand here
 set -u
+# TEST_PARTS=N splits the run_case fixtures over N processes (lib/parts.sh)
+# shellcheck source=core/tests/lib/parts.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/parts.sh"
+run_in_parts "${BASH_SOURCE[0]}"
 # X-5: keep this battery's gate records out of the live .agent/logs sink (caller-set seam wins)
 _PTG_OWN_SINK=""
 if [[ -z "${AGENT_GATE_SINK_DIR:-}" ]]; then
@@ -109,6 +113,7 @@ FAIL=0
 
 # run_case <name> <command-string> <expect: deny|ask|allow>
 run_case() {
+  part_mine || return 0
   local name="$1" cmd="$2" expect="$3"
   local event out got
   event=$(printf '%s' "$cmd" | python3 -c 'import sys,json; print(json.dumps({"event":"PreToolUse","tool_name":"Bash","tool_input":{"command":sys.stdin.read()}}))')
@@ -169,6 +174,7 @@ print("%.1fs" % (time.monotonic() - t0))
 sys.stdout.write(out)
 PY
 run_case_timed() {
+  part_mine || return 0
   local name="$1" cmd="$2" expect="$3"
   shift 3
   local out got took
@@ -201,6 +207,7 @@ run_case_timed() {
 # run_case_in <name> <dir> <command> <expect>: run_case with the hook started inside <dir>, for the rules
 # that probe `git status` (git clean -f, checkout -- / restore / switch --discard-changes).
 run_case_in() {
+  part_mine || return 0
   local name="$1" dir="$2" cmd="$3" expect="$4" event out got
   event=$(printf '%s' "$cmd" | python3 -c 'import sys,json; print(json.dumps({"event":"PreToolUse","tool_name":"Bash","tool_input":{"command":sys.stdin.read()}}))')
   out=$(cd "$dir" && printf '%s' "$event" | bash "$HOOK" 2>/dev/null || true)
@@ -226,6 +233,7 @@ run_case_in() {
 # <hook_path> (a symlink to the guard) started inside <project_dir>, which AGENT_PROJECT_DIR names,
 # so the project's .agent/hook-config.yml is what the guard loads.
 run_case_project() {
+  part_mine || return 0
   local name="$1" cmd="$2" expect="$3" proj="$4" hook="$5" event out got
   event=$(printf '%s' "$cmd" | python3 -c 'import sys,json; print(json.dumps({"event":"PreToolUse","tool_name":"Bash","tool_input":{"command":sys.stdin.read()}}))')
   out=$(cd "$proj" && printf '%s' "$event" | AGENT_PROJECT_DIR="$proj" bash "$hook" 2>/dev/null || true)
@@ -2540,6 +2548,7 @@ run_case_in "cd-comment-semicolon-ask"      "$G3A_NOREPO" "cd $G3A_CD && git res
 run_case "watch-quoted-rm-root-deny"        "watch -n 5 'rm -rf /'"                                         deny
 
 echo "--- deny text never echoes the arguments of env"
+if part_first; then
 G3A_OUT=$(printf '%s' '{"event":"PreToolUse","tool_name":"Bash","tool_input":{"command":"env API_KEY=not-a-secret-marker"}}' | AGENT_GATE_SINK_DIR="$AGENT_GATE_SINK_DIR" bash "$HOOK" 2>/dev/null || true)
 if [[ "$G3A_OUT" == *'"permissionDecision": "deny"'* && "$G3A_OUT" != *not-a-secret-marker* ]]; then
   echo "  ok   [env-args-not-echoed]"; PASS=$((PASS + 1))
@@ -2551,6 +2560,7 @@ if [[ "$G3A_LOG" != *not-a-secret-marker* ]]; then
   echo "  ok   [env-args-not-logged]"; PASS=$((PASS + 1))
 else
   echo "  FAIL [env-args-not-logged]"; FAIL=$((FAIL + 1))
+fi
 fi
 
 echo "--- environment dumps"
@@ -2941,5 +2951,6 @@ rm -f "$TIMED_PY"
 rm -rf "$G3A_ROOT" "$G3A_NOREPO"
 
 echo
+part_report "$PASS" "$FAIL"
 echo "=== Results: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]
