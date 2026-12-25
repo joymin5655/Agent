@@ -13,7 +13,7 @@
 # detection mirrors r4-file-mutex-register.sh.
 #
 # Best-effort: silent exit 0 on missing deps / no rubric / non-commit / non-repo cwd.
-# Wire into: PostToolUse "Bash" (hooks.json) — after circuit-breaker.py.
+# Wire into: PostToolUse "Bash" (hooks.json).
 set +e
 
 command -v jq >/dev/null 2>&1 || exit 0

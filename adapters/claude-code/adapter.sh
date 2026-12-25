@@ -70,17 +70,18 @@ nothing_to_do() {
         verify-observer.py)           # _FAMILIES: a word that every family needs one of
             re='test|verify-all\.sh|rspec|jest|playwright|cypress|tsc|mypy|pyright|typecheck|lint|ruff|flake8|shellcheck|build' ;;
         floor-guard.py)               # BASH_PREFILTER: a whole word, also right after an escaped blank (\n)
-            re='(^|[^A-Za-z0-9_]|\\[nrtbf]|\\u[0-9A-Fa-f]{4})(rm|unlink|sed|perl|pytest|py\.test)([^A-Za-z0-9_]|$)' ;;
+            re='(^|[^A-Za-z0-9_]|\\[nrtbf])(rm|unlink|sed|perl|pytest|py\.test)([^A-Za-z0-9_]|$)' ;;
         *) return 1 ;;
     esac
     # the command: what stands between the keys tool_input and tool_response (inside a string a quote is
-    # escaped, so neither key can be forged by the command)
+    # escaped, so the command cannot forge a key; the colon tells the key from a value that is this word)
     text="${INPUT:0:6000}"
-    if [[ "$text" == *'"tool_response"'* ]]; then text="${text%%'"tool_response"'*}"
+    if [[ "$text" == *'"tool_response":'* ]]; then text="${text%%'"tool_response":'*}"
     elif (( ${#INPUT} > 6000 )); then return 1; fi
     [[ "$text" == *'"tool_name":"Bash"'*'"tool_input"'* ]] || return 1
     text="${text#*'"tool_input"'}"
-    [[ ! "$text" =~ $re ]]
+    # \uXXXX can stand for any letter of a word, so a text that holds one is left to the hook
+    [[ "$text" != *'\u'* && ! "$text" =~ $re ]]
 }
 if nothing_to_do; then exit 0; fi
 
