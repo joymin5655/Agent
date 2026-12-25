@@ -49,6 +49,10 @@ user_files_untouched() {
 
 DEFAULT_DIR="$HOME/.gemini/config/plugins/agent-harness"
 
+# GNU form first: GNU `stat -f` means "file system status" and prints free-block counts before
+# failing, so the BSD-first order compared numbers that move whenever anything writes to disk.
+mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
+
 # hook_cmd <hooks.json> <event> -> the (single) command string for that event.
 hook_cmd() {
   python3 - "$1" "$2" <<'PY'
@@ -94,15 +98,15 @@ check_true "user-hooks-and-settings-untouched" user_files_untouched
 echo "=== (b) second install is a no-op (content + mtime unchanged) ==="
 before_h="$(cksum < "$DEFAULT_DIR/hooks.json")"; before_p="$(cksum < "$DEFAULT_DIR/plugin.json")"
 sleep 1.1
-mt_h="$(stat -f %m "$DEFAULT_DIR/hooks.json" 2>/dev/null || stat -c %Y "$DEFAULT_DIR/hooks.json")"
-mt_p="$(stat -f %m "$DEFAULT_DIR/plugin.json" 2>/dev/null || stat -c %Y "$DEFAULT_DIR/plugin.json")"
+mt_h="$(mtime "$DEFAULT_DIR/hooks.json")"
+mt_p="$(mtime "$DEFAULT_DIR/plugin.json")"
 out="$(python3 "$INSTALLER" --root "$REPO_ROOT" 2>&1)"; rc=$?
 check "reinstall-rc" 0 "$rc"
 check_true "reinstall-says-up-to-date" test "$(printf '%s' "$out" | grep -c 'up-to-date')" -ge 2
 check "hooks-content-same" "$before_h" "$(cksum < "$DEFAULT_DIR/hooks.json")"
 check "plugin-content-same" "$before_p" "$(cksum < "$DEFAULT_DIR/plugin.json")"
-check "hooks-mtime-same" "$mt_h" "$(stat -f %m "$DEFAULT_DIR/hooks.json" 2>/dev/null || stat -c %Y "$DEFAULT_DIR/hooks.json")"
-check "plugin-mtime-same" "$mt_p" "$(stat -f %m "$DEFAULT_DIR/plugin.json" 2>/dev/null || stat -c %Y "$DEFAULT_DIR/plugin.json")"
+check "hooks-mtime-same" "$mt_h" "$(mtime "$DEFAULT_DIR/hooks.json")"
+check "plugin-mtime-same" "$mt_p" "$(mtime "$DEFAULT_DIR/plugin.json")"
 check "no-tmp-litter" "0" "$(find "$DEFAULT_DIR" -name '*.tmp*' -o -name '.*tmp*' | wc -l | tr -d ' ')"
 
 echo "=== (c) a changed root rewrites hooks.json (idempotent per content, not per existence) ==="

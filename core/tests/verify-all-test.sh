@@ -671,5 +671,110 @@ printf '%s\n' "$LOCAL_PINNED" | grep -qxF 'gitleaks'; check "local-profile-pins-
 printf '%s\n' "$LOCAL_PINNED" | grep -qxF 'gitleaks-allowlist-test.sh'; check "local-profile-pins-the-allowlist-battery" $?
 
 echo
+echo "=== (23) --jobs: failures propagate, pins hold, blocks stay whole, jobs isolated and concurrent ==="
+# par <dir> [args] — the runner over a fixture dir (a TEST_PARTS set by the caller must not leak in)
+par() { local d="$1"; shift; TEST_PARTS='' GITHUB_ACTIONS='' VERIFY_ALL_ENV=local VERIFY_ALL_TESTS_DIR="$d" VERIFY_ALL_SKIP_FIXED=1 bash "$RUNNER" "$@" 2>&1; }
+D=$(fresh_dir)
+write_pass_stub "$D/aaa-pass-test.sh"
+# two checks that only pass if they are running at the same time, then fail printing many lines
+for me in one two; do
+  other=two; [[ $me == two ]] && other=one
+  cat > "$D/$me-test.sh" <<EOF
+#!/usr/bin/env bash
+touch "$D/$me.up"
+for i in \$(seq 1 200); do [[ -f "$D/$other.up" ]] && break; sleep 0.05; done
+[[ -f "$D/$other.up" ]] || { echo "ALONE"; exit 1; }
+for i in 1 2 3 4 5 6 7 8; do echo "MARK-$me"; sleep 0.05; done
+exit 1
+EOF
+done
+OUT="$(par "$D" --jobs 3)"; RC=$?
+[[ $RC -eq 1 ]]; check "jobs-failure-exit-1" $?
+printf '%s\n' "$OUT" | grep -qF '1 passed, 2 failed, 0 skipped'; check "jobs-tally" $?
+if printf '%s\n' "$OUT" | grep -qF 'ALONE'; then bad=1; else bad=0; fi
+[[ $bad -eq 0 ]]; check "jobs-checks-really-run-concurrently" $?
+# every indented line belongs to the FAIL header above it
+MIXED="$(printf '%s\n' "$OUT" | awk '/^(PASS|FAIL|SKIP) /{cur=$2; sub(/-test\.sh$/, "", cur); next} /^    /{ if ($1 != "MARK-" cur) n++ } END{print n+0}')"
+[[ "$MIXED" -eq 0 ]]; check "jobs-output-not-interleaved" $?
+
+D=$(fresh_dir)
+write_pass_stub "$D/aaa-pass-test.sh"
+write_skip_stub "$D/zzz-skip-test.sh" "widget-tool not installed"
+printf '%s\n' 'zzz-skip-test.sh all' > "$D/verify-all-must-run.txt"
+OUT="$(par "$D" --jobs 2)"; RC=$?
+[[ $RC -eq 1 ]]; check "jobs-must-run-skip-exit-1" $?
+printf '%s\n' "$OUT" | grep -qE '^FAIL  zzz-skip-test\.sh  \(must-run check skipped'; check "jobs-must-run-skip-reported-FAIL" $?
+
+D=$(fresh_dir)
+printf '%s\n' '#!/usr/bin/env bash' 'kill -KILL $PPID; sleep 1' > "$D/killed-test.sh"
+write_pass_stub "$D/aaa-pass-test.sh"
+OUT="$(par "$D" --jobs 2)"; RC=$?
+[[ $RC -eq 1 ]]; check "jobs-killed-job-is-a-failure" $?
+printf '%s\n' "$OUT" | grep -qF '1 passed, 1 failed'; check "jobs-killed-job-tallied" $?
+
+D=$(fresh_dir)
+for c in a b c d e f g; do write_pass_stub "$D/$c-test.sh"; done
+union=""
+for k in 1 2 3; do
+  union="$union$(par "$D" --shard "$k/3" --jobs 2 | awk '/^(PASS|FAIL|SKIP) /{print $2}')"$'\n'
+done
+[[ "$(printf '%s' "$union" | grep . | sort)" == "$(par "$D" --list | sort)" ]]; check "shard-plus-jobs-runs-each-check-once" $?
+
+D=$(fresh_dir)
+for c in a b c; do write_pass_stub "$D/$c-test.sh"; done
+mkdir "$D/bin"
+# a sort that loses a line, then one that repeats a line in place of another, when it orders the checks
+for lose in 'head -n 2' "awk 'NR == 2 { print prev; next } { prev = \$0; print }'"; do
+  printf '%s\n' '#!/usr/bin/env bash' "case \"\$*\" in *-k1,1nr*) \"$(command -v sort)\" \"\$@\" | $lose ;; *) exec \"$(command -v sort)\" \"\$@\" ;; esac" > "$D/bin/sort"
+  chmod +x "$D/bin/sort"
+  OUT="$(PATH="$D/bin:$PATH" par "$D" --jobs 2)"; RC=$?
+  [[ $RC -eq 1 ]]; check "jobs-broken-order-exit-1 (${lose%% *})" $?
+  printf '%s\n' "$OUT" | grep -qF 'cannot order the checks'; check "jobs-broken-order-says-so (${lose%% *})" $?
+done
+
+D=$(fresh_dir)
+for c in a b; do
+  printf '%s\n' '#!/usr/bin/env bash' "printf '%s\n' \"\$TMPDIR \$HOME \$AGENT_GATE_SINK_DIR \${TEST_PARTS:-unset}\" > \"$D/$c.env\"" > "$D/$c-test.sh"
+done
+par "$D" --jobs=2 >/dev/null
+read -r t1 h1 s1 p1 < "$D/a.env"; read -r t2 h2 s2 p2 < "$D/b.env"
+[[ "$t1" != "$t2" && "$h1" != "$h2" && "$s1" != "$s2" ]]; check "jobs-get-own-tmpdir-home-sink" $?
+[[ "$p1" == 2 && "$p2" == 2 ]]; check "jobs-exports-test-parts" $?
+[[ ! -e "$t1" && ! -e "$h1" ]]; check "jobs-temp-dirs-removed" $?
+for bad in 0 x -1 1.5; do
+  par "$D" --jobs "$bad" >/dev/null; [[ $? -eq 1 ]]; check "jobs-bad-$bad-exit-1" $?
+done
+par "$D" --jobs >/dev/null; [[ $? -eq 1 ]]; check "jobs-missing-value-exit-1" $?
+
+echo
+echo "=== (24) lib/parts.sh: every case runs in exactly one part; a failing or dead part fails ==="
+D=$(fresh_dir)
+cat > "$D/battery.sh" <<EOF
+#!/usr/bin/env bash
+source "$REAL_TESTS_DIR/lib/parts.sh"
+run_in_parts "\${BASH_SOURCE[0]}"
+PASS=0; FAIL=0
+t() { part_mine || return 0; echo "ran \$1"; if [[ \$1 == "\${BAD:-}" ]]; then echo "  FAIL [\$1]"; FAIL=\$((FAIL+1)); else PASS=\$((PASS+1)); fi; }
+for i in 1 2 3 4 5 6 7; do t case\$i; done
+[[ \${DIE:-} == 1 && \$PART_K -eq 2 ]] && exit 0
+[[ \${DIE:-} == 2 && \$PART_K -eq 2 ]] && trap 'exit 3' EXIT
+part_report "\$PASS" "\$FAIL"
+echo "=== Results: \$PASS passed, \$FAIL failed ==="
+[[ \$FAIL -eq 0 ]]
+EOF
+OUT="$(TEST_PARTS=3 bash "$D/battery.sh" 2>&1)"; RC=$?
+[[ $RC -eq 0 ]]; check "parts-green-exit-0" $?
+[[ "$(printf '%s\n' "$OUT" | grep '^ran ' | sort)" == "$(TEST_PARTS='' bash "$D/battery.sh" | grep '^ran ' | sort)" ]]
+check "parts-run-each-case-once" $?
+printf '%s\n' "$OUT" | grep -qxF '=== Results: 7 passed, 0 failed ==='; check "parts-summed-tally" $?
+OUT="$(BAD=case5 TEST_PARTS=3 bash "$D/battery.sh" 2>&1)"; RC=$?
+[[ $RC -eq 1 ]]; check "parts-failing-case-exit-1" $?
+printf '%s\n' "$OUT" | tail -n 3 | grep -qF 'FAIL [case5]'; check "parts-failure-repeated-in-tail" $?
+OUT="$(DIE=1 TEST_PARTS=3 bash "$D/battery.sh" 2>&1)"; RC=$?
+[[ $RC -eq 1 ]]; check "parts-dead-part-exit-1" $?
+OUT="$(DIE=2 TEST_PARTS=3 bash "$D/battery.sh" 2>&1)"; RC=$?
+[[ $RC -eq 1 ]]; check "parts-bad-exit-after-clean-tally-exit-1" $?
+
+echo
 echo "=== Results: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]

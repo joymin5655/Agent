@@ -1,21 +1,65 @@
-# verify-all-weights.txt — per-check cost in seconds, consumed by `verify-all.sh --shard K/N`
-# (deterministic LPT bin-packing; see the header of verify-all.sh). Format: `<label> <seconds>`;
-# blank lines and `#` comments are ignored. A label not listed here weighs 1, which is right for
-# the ~95 checks that each finish in <= 8 s.
+# verify-all-weights.txt — per-check cost, consumed by `verify-all.sh --shard K/N` (deterministic
+# LPT bin-packing; see the header of verify-all.sh) and by `--jobs N` (heaviest starts first).
+# Format: `<label> <seconds>`; blank lines and `#` comments are ignored. A label not listed here
+# weighs 1, which is right for the checks that each finish in under 5 s.
 #
-# Source: GitHub Actions run 38833730566 (ubuntu-latest, single serial verify job, 1869 s total),
-# per-step timestamps from the job log, 2026-10-16. Re-measure from the `PASS <label> (Ns)`
-# lines of a sharded run and update when a battery grows or shrinks materially; a stale weight
-# only costs shard balance, never correctness (every check still runs in exactly one shard).
-call-worker-test.sh 640
-pre-tool-guard-test.sh 509
-log-origin-test.sh 278
-risk-area-config-test.sh 71
-risk-area-wiring-test.sh 66
-oob-label-guard-test.sh 46
-setup-doctor-test.sh 33
-adapter-parity.sh 19
-reorg-sync-test.sh 18
-antigravity-adapter-test.sh 14
-circuit-breaker-test.sh 13
-pipefail-idiom-scan.sh 11
+# Source: the `PASS <label> (Ns)` lines of GitHub Actions run 51703471663 (ubuntu-latest, 4 shards,
+# --jobs 4), 2026-12-25. Exception: pre-tool-guard-test.sh and log-origin-test.sh run the guard
+# battery in parts that use every core, so they are weighted by CPU cost (600), not wall seconds.
+# continuity-performance-test.sh is one long single-process check that sets its shard's wall time
+# (200-330 s), so it is weighted 600 too: that keeps its shard's other work, and contention, low.
+# Re-measure when a battery grows or shrinks materially; a stale weight only costs shard balance,
+# never correctness (every check still runs in exactly one shard).
+log-origin-test.sh 600
+pre-tool-guard-test.sh 600
+continuity-performance-test.sh 600
+risk-area-config-test.sh 109
+risk-area-wiring-test.sh 99
+setup-doctor-test.sh 70
+oob-label-guard-test.sh 63
+continuity-hook-test.sh 59
+shellcheck-gate.sh 56
+call-worker-test.sh 35
+pipefail-idiom-scan.sh 33
+loop-write-guard-test.sh 32
+council-escalation-gate-test.sh 25
+review-evidence-test.sh 25
+goal-spec-test.sh 24
+reorg-sync-test.sh 24
+commit-message-strip-test.sh 22
+adapter-parity.sh 21
+antigravity-adapter-test.sh 21
+circuit-breaker-test.sh 19
+floor-guard-test.sh 16
+hook-input-decode-residual-test.sh 16
+pre-push-scan-test.sh 16
+review-md-test.sh 16
+antigravity-worker-test.sh 15
+loop-run-test.sh 15
+writing-critique-test.sh 15
+completion-verify-test.sh 12
+continuity-cache-test.sh 12
+continuity-capture-test.sh 11
+hook-input-decode-test.sh 11
+review-gate-test.sh 11
+supervisor-goal-audit-test.sh 11
+continuity-cli-test.sh 9
+verify-observer-test.sh 9
+evals-test.sh 8
+quality-gate-completion-test.sh 8
+codex-native-hooks-test.sh 7
+completion-gate-test.sh 7
+impact-context-test.sh 7
+manager-audit-test.sh 7
+supply-chain-scan-test.sh 7
+codex-models-test.sh 6
+council-threshold-test.sh 6
+doc-reality-test.sh 6
+plan-converge-test.sh 6
+plan-gate-test.sh 6
+plugin-eval-compare-test.sh 6
+telemetry-digest-test.sh 6
+bootstrap-test.sh 5
+continuity-legacy-store-test.sh 5
+rubric-score-test.sh 5
+runtime-profile-test.sh 5
