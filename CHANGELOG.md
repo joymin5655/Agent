@@ -7,7 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.4] - 2026-12-26
+
+### Added
+- `core/infra/continuity.py`: an optional local CLI over existing handoff cards and knowledge
+  folders (status, tasks, search, checkpoints, resource claims, handoffs between Claude Code and
+  Codex), with a transcript capture for Codex (#283). It needs a private configuration file;
+  without one nothing of it runs, and no hook in `hooks/hooks.json` starts it. `status --live`
+  lists only the sessions that may still be working, the form to read at the start of a task
+  (#288). See `docs/continuity.md`.
+- `adapters/codex/workflow_sync.py` and its hook and audit programs: project skill sources into
+  Codex from a private configuration, with rollback (#283). See `docs/codex-workflow-sync.md`.
+
 ### Changed
+- A plan approval counts for one window. `plan-gate` records it as
+  `/tmp/agent-plan-approved.d/<session_id>`, and `spec-gate` and `plan-scope-allow` accept only
+  the record of the session they are judging, so a plan approved in one window no longer exempts
+  or auto-allows edits in another, and a new window no longer drops the approvals of the others. A
+  window that is already working when you update is asked once more; so is a session whose id
+  changed (`/clear`). Skills can check with `python3 core/hooks/plan_approval.py
+  "$CLAUDE_CODE_SESSION_ID"`.
+- The session hooks work in every Git checkout. `agent-session-start.sh`,
+  `agent-session-heartbeat.sh` and `session-close.sh` looked for `core/infra/agent-session.sh` in
+  the project, so they did nothing in a repo that does not vendor `core/`; they now run the
+  plugin's own copy (#283). There a session start now registers the window, shows who else works
+  in the repo and fetches `origin main`, and every prompt and turn end updates the registration.
+  The state is in `.agent/locks/`, which keeps itself out of Git (#295). On one busy Mac this took
+  1.2 s of CPU time per start, 0.3 s per prompt and 0.25 s per turn end.
+- A session start no longer runs `git worktree prune` or removes merged worktrees, and it drops a
+  registration only when its process is gone (#283). A window that closes no longer removes its
+  own registration: the event does not say which run of the session it belongs to, so a late one
+  could remove a newer registration. The next session start drops it.
+- A turn end is no longer treated as the end of a session: `session-close.sh` on `Stop` keeps the
+  registration and the shared flags, and tells the other sessions "turn stopped" instead of
+  "done". The macOS notification reads "Turn checkpointed" (#283).
+- `setup.sh --codex` and `--instructions-only` take a lock, refuse to write when another installer
+  owns the Codex configuration, and follow `CODEX_HOME` (#283).
 - The hooks that run on every Bash call start far fewer programs. For `ls` in Claude Code,
   `pre-tool-guard.sh` went from 41 programs to 2, `r4-mutex-check.sh` from 13 to 3, and all hooks of
   one call together from 0.77 s of CPU time to 0.19 s (0.61 s in 0.16.3; measured back to back on one
@@ -24,7 +59,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `PostToolUseFailure` path does itself. Codex keeps the registration it needs.
   - `rubric-commit-judge.sh` stops before its first program when the event does not hold `commit`.
 
+### Removed
+- The retired adapters kept under `legacy/`: the direct Gemini CLI adapter, the grok, kiro and
+  openrouter worker lanes, the `claude-ox` launcher template and their tests
+  (`legacy/lanes-2026-10/`), and the `top-edit-advisor` hook (`legacy/top-edit-advisor/`) (#296,
+  #297). `setup.sh` installs none of them. If a hook entry, alias or link of yours points into
+  those two folders, it stops resolving after you update: remove it. Gemini entries that pointed
+  there were already not gating anything: `adapter.sh` and `gemini-shell-wrap.sh` look for `core/`
+  two directories above the path they are called by, so from `legacy/lanes-2026-10/gemini/`, from
+  a copy outside a checkout, or through a link such as `~/bin/gemini-bash`, they let commands run
+  unchecked. Links an earlier `setup.sh --gemini` made (`~/bin/gemini-bash`,
+  `~/bin/gemini-worker`, `~/bin/gemini-preflight`) have been dangling since the adapter moved to
+  `legacy/`; delete them. Git history still has the files: `git show 5338353:legacy/<path>`
+  (0.16.3). Do not copy the old files elsewhere and run them as stored. To revive a lane, follow
+  `git show 5338353:legacy/lanes-2026-10/README.md` and call the scripts by their real path, not
+  through a link. `legacy/codex-shell-wrap/` stays.
+
 ### Fixed
+- `tdd-guard.py` stays a silent exit 0 when the working folder cannot be read or is gone; it ended
+  with a traceback (#286).
+- `call-worker.sh` and `antigravity-preflight.sh`: a call read through `$(...)` returns when the
+  work is done. The timeout's `sleep` held the output open, so the caller waited for the full time
+  limit every time (#291).
+- `scan-push-diff.py` catches key names with words in front (`OPENAI_API_KEY`, `MY_API_TOKEN`) and
+  the credential names listed in `secret-content-scan.py`. A name set in `AGENT_SECRET_KEYWORDS`
+  also counts at the end of a longer one.
+- `auto-ship-guard-scan.py` reads paths with spaces and git's quoted paths, no longer carries one
+  file's exemption over to the next, and checks an added line whose text starts with `++`.
+- Continuity capture masks quoted values that hold spaces, commas or semicolons, and every quoted
+  value inside a tool call. A tool call is masked string by string, so its record stays valid JSON,
+  and every name hides its own value, also behind a name that was left empty. Text with a long run
+  of letters and digits no longer takes quadratic time.
+- `safe-stash.sh` copies untracked files with non-ASCII or quoted names, and `restore` takes only
+  a snapshot of exactly the given slug.
+- `safe-stash.sh` removes its temporary file list when a save fails.
+- `telemetry-digest.sh` ends with usage and exit 2 when an option has no value; it never ended.
+- `pre-tool-guard.sh`: the secrets rules (5 to 11b) also search a command with its
+  backslash-continued lines joined, so splitting a reader and its path, or the path itself, over
+  two lines no longer passes. A git command that names a secrets path, has such a line and cannot
+  be parsed is denied.
+- `pre-tool-guard.sh`: a deny now always wins over an ask. Asks (DROP/TRUNCATE TABLE,
+  `--no-verify`, linter config, project risk areas) wait until every deny rule has run and are
+  shown together.
+- A `.agent/hook-config.yml` that declares `risk_areas` but does not parse fails closed for secret
+  paths, like a missing PyYAML, and the message names the cause.
+- `risk_areas.secrets.paths` globs that start with a wildcard (`**/*.pem`, `*.key`) are enforced
+  by the Bash guard, from the start of a path component; one that names nothing (`*`, `**`) is
+  ignored with a warning.
+- `context-mode-guard.sh` also denies the braced, `printenv`, `declare -p`, awk, Python and
+  JavaScript ways to read a production secret from the environment, and secrets paths behind a quote
+  or a colon, split over lines or not. An ask for a deploy or a migration no longer hides such a
+  deny. `${NAME:+set}`, a plain assignment and `unset NAME` stay allowed; `: "${NAME:?}"`, `??=`
+  and a delete in Python or JavaScript count as reads, because inside a string or an expression
+  the same text can hand the value on.
 - `pre-push` in a repo that does not vendor `core/` (the `.git-hooks-framework` symlink that
   `setup.sh --project` makes): the pushed-diff secret scan and the remote-URL credential scan looked
   for their scripts under the pushed repo and never ran there, the second without a word. Both are
