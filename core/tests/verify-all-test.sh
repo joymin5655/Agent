@@ -745,6 +745,7 @@ PASS=0; FAIL=0
 t() { part_mine || return 0; echo "ran \$1"; if [[ \$1 == "\${BAD:-}" ]]; then echo "  FAIL [\$1]"; FAIL=\$((FAIL+1)); else PASS=\$((PASS+1)); fi; }
 for i in 1 2 3 4 5 6 7; do t case\$i; done
 [[ \${DIE:-} == 1 && \$PART_K -eq 2 ]] && exit 0
+[[ \${DIE:-} == 2 && \$PART_K -eq 2 ]] && trap 'exit 3' EXIT
 part_report "\$PASS" "\$FAIL"
 echo "=== Results: \$PASS passed, \$FAIL failed ==="
 [[ \$FAIL -eq 0 ]]
@@ -759,6 +760,8 @@ OUT="$(BAD=case5 TEST_PARTS=3 bash "$D/battery.sh" 2>&1)"; RC=$?
 printf '%s\n' "$OUT" | tail -n 3 | grep -qF 'FAIL [case5]'; check "parts-failure-repeated-in-tail" $?
 OUT="$(DIE=1 TEST_PARTS=3 bash "$D/battery.sh" 2>&1)"; RC=$?
 [[ $RC -eq 1 ]]; check "parts-dead-part-exit-1" $?
+OUT="$(DIE=2 TEST_PARTS=3 bash "$D/battery.sh" 2>&1)"; RC=$?
+[[ $RC -eq 1 ]]; check "parts-bad-exit-after-clean-tally-exit-1" $?
 
 echo
 echo "=== Results: $PASS passed, $FAIL failed ==="

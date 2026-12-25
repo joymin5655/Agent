@@ -94,7 +94,7 @@
 set -u
 # TEST_PARTS=N splits the run_case fixtures over N processes (lib/parts.sh)
 # shellcheck source=core/tests/lib/parts.sh
-source "$(dirname "${BASH_SOURCE[0]}")/lib/parts.sh"
+source "$(dirname "${BASH_SOURCE[0]}")/lib/parts.sh" || exit 1   # without it every case would be skipped
 run_in_parts "${BASH_SOURCE[0]}"
 # X-5: keep this battery's gate records out of the live .agent/logs sink (caller-set seam wins)
 _PTG_OWN_SINK=""
@@ -2675,7 +2675,7 @@ case "${TMPDIR:-}" in
   /var/folders/*)
     RMOK_VF=$(mktemp -d "${TMPDIR%/}/rmvf-XXXXXX")
     RMOK_VF_MADE="$RMOK_VF"
-    RMOK_VF_UP=$(dirname "$(dirname "$RMOK_VF")")
+    RMOK_VF_UP=$(printf '%s' "$RMOK_VF" | cut -d/ -f1-5)   # /var/folders/<a>/<b>, however deep TMPDIR is
     ;;
 esac
 run_case "rm-rf-tmp-allow"          'rm -rf /tmp/build-x'                  allow

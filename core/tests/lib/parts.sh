@@ -40,8 +40,9 @@ part_report() {
 }
 
 # run_in_parts <script> — in the parent: run the parts, print their output in part order, sum the
-# tallies and exit. A part that ends without a tally, or that counted a different number of cases
-# than the others, is a failure: either way some case may not have run.
+# tallies and exit. A part that ends without a tally, that ends badly although its tally names no
+# failure, or that counted a different number of cases than the others is a failure: in each case
+# something may not have run.
 run_in_parts() {
   local script="$1" n="${TEST_PARTS:-1}" dir k pid rc pass=0 fail=0 p f c cases=""
   local pids=()
@@ -65,6 +66,10 @@ run_in_parts() {
     fi
     pass=$((pass + p))
     fail=$((fail + f))
+    if [[ $rc -ne 0 && $f -eq 0 ]]; then
+      printf '  FAIL [part %d/%d] reported no failure but ended with exit %d\n' "$k" "$n" "$rc" | tee -a "$dir/broken.out"
+      fail=$((fail + 1))
+    fi
     if [[ -n "$cases" && "$c" != "$cases" ]]; then
       printf '  FAIL [part %d/%d] counted %s cases, another part %s\n' "$k" "$n" "$c" "$cases" | tee -a "$dir/broken.out"
       fail=$((fail + 1))

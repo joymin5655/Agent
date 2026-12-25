@@ -490,8 +490,7 @@ start_job() {
     start=$(date +%s)
     ( eval "$2" ) >"$dir/out" 2>&1
     rc=$?
-    printf '%s %s\n' "$rc" $(($(date +%s) - start)) >"$dir/done.tmp"
-    mv "$dir/done.tmp" "$dir/done"
+    printf '%s %s\n' "$rc" $(($(date +%s) - start)) >"$dir/done.tmp" && mv "$dir/done.tmp" "$dir/done"
   ) </dev/null &
 }
 
@@ -540,8 +539,9 @@ run_parallel() {
         continue
       fi
       wait "${pids[$i]}" 2>/dev/null
-      rc=137 dur=0   # no marker = the job was killed from outside: a failure
+      rc="" dur=0
       [[ ! -f "$dir/done" ]] || read -r rc dur < "$dir/done"
+      [[ "$rc" =~ ^[0-9]+$ ]] || rc=137   # no marker, or an empty one: the job did not end by itself
       report_check "${LABELS[$idx]}" "$rc" "$dur" "$dir/out"
     done
     pids=(${keep_pids[@]+"${keep_pids[@]}"})
