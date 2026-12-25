@@ -3,10 +3,10 @@
 
 Matcher: PreToolUse Write|Edit|MultiEdit (registered LAST in the chain).
 
-Once the user has approved a plan this session (plan-gate.py wrote the shared
-/tmp/agent-plan-approved flag), edits to in-workspace, non-risk files are
-auto-allowed (permissionDecision "allow") so the native permission prompt stops
-firing on every step of the approved work.
+Once the user has approved a plan in this session (plan-gate.py wrote this
+session_id's record, see plan_approval.py), edits to in-workspace, non-risk files
+are auto-allowed (permissionDecision "allow") so the native permission prompt stops
+firing on every step of the approved work. Another window's approval does not count.
 
 Contract and polarity — this is the harness's first permission-WEAKENING hook:
 - It emits ONLY "allow" or nothing. Never deny, never ask. On any doubt or any
@@ -16,8 +16,8 @@ Contract and polarity — this is the harness's first permission-WEAKENING hook:
 - "allow" bypasses the NATIVE permission prompt only. Other hooks' deny/ask
   still bind (most-restrictive-wins); this hook is also registered last so a
   short-circuiting deny earlier in the chain runs first.
-- Reader hardcodes the flag path (no env override) — it must stay coupled to
-  plan-gate.py's writer, same one-path-one-contract rule as spec-gate.py.
+- The approval path has no env override (plan_approval.PLAN_FLAG) — it must stay
+  coupled to plan-gate.py's writer, same one-path-one-contract rule as spec-gate.py.
 - Activation is 3-way: AGENT_PLAN_ALLOW_MODE=on forces active, any other
   explicit value forces dark, and UNSET delegates to the per-project trust
   tier (trust_tier.py — active only for "personal" workspaces, whose grant
@@ -45,14 +45,12 @@ Registered in docs/gate-registry.md (GATE plan-scope-allow).
 import json
 import os
 import re
-import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
 
-# Shared flag — hardcoded on purpose (writer: plan-gate.py; cleared by
-# session-init.py at SessionStart and session-close.sh at Stop).
-PLAN_FLAG = "/tmp/agent-plan-approved"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from plan_approval import is_approved  # noqa: E402
 
 EDIT_TOOLS = {"Write", "Edit", "MultiEdit"}
 
@@ -133,17 +131,6 @@ def log_allow(root, file_path):
         pass  # telemetry must never block the decision
 
 
-def plan_flag_approved():
-    """Approval = a regular file we own with a single link. lstat, so a symlink,
-    directory, FIFO, hard link or foreign-owned file planted in /tmp is not approval.
-    Same predicate in spec-gate.py and plan-scope-allow.py."""
-    try:
-        st = os.lstat(PLAN_FLAG)
-    except OSError:
-        return False
-    return stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and st.st_nlink == 1
-
-
 def main():
     # 3-way mode gate: explicit "on" -> active, any other explicit value ->
     # dark, unset/empty -> the per-project trust tier decides (checked below,
@@ -163,7 +150,7 @@ def main():
     if not isinstance(file_path, str) or not file_path.strip():
         return
 
-    if not plan_flag_approved():
+    if not is_approved(event.get("session_id")):
         return
 
     for pattern in NEVER_ALLOW:

@@ -36,7 +36,7 @@ remote owner.
 Accepted risk (documented): a Bash-capable agent can spoof `git remote add
 origin` to a trusted owner. Bash is already a full-power surface guarded by
 its own gates; the threat model here is durable repo-file self-weakening,
-same accepted risk class as the /tmp/agent-plan-approved flag.
+same accepted risk class as the plan approvals in /tmp/agent-plan-approved.d.
 
 CLI (for tests and doctor checks):
     python3 core/hooks/trust_tier.py --detect [root]   # prints: personal|collab

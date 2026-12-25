@@ -327,7 +327,7 @@ STAMP="$WORK/state/codex-catalog-check"
 run_hook() {  # run_hook [extra-env...]
     ( cd "$HOOKCWD" && env PATH="$WORK/bin:/usr/bin:/bin" CODEX_HOME="$CH" \
         AGENT_CODEX_TIERS_FILE="$WORK/none.json" AGENT_STATE_DIR="$WORK/state" \
-        HOME="$WORK/home" "$@" python3 "$HOOK" </dev/null >"$WORK/hook.out" 2>"$WORK/hook.err" )
+        HOME="$WORK/home" AGENT_PLAN_FLAG="$WORK/plan-flag" "$@" python3 "$HOOK" </dev/null >"$WORK/hook.out" 2>"$WORK/hook.err" )
 }
 rm -f "$STAMP"
 run_hook; rc=$?

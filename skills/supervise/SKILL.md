@@ -48,9 +48,9 @@ edit wave dispatched without cleared permissions doesn't fail loudly, it
 silently loses its Edit/Write calls and reports garbage. Before dispatching
 an execution (file-editing) wave, confirm at least one of:
 
-1. The plan-approval flag exists — `[[ -f /tmp/agent-plan-approved ]]`
-   (written on ExitPlanMode approval; wiped at every SessionStart), which
-   arms the `plan-scope-allow` gate above, **or**
+1. This window has its own plan approval (arms `plan-scope-allow`) —
+   `python3 "${CLAUDE_PLUGIN_ROOT}/core/hooks/plan_approval.py" "$CLAUDE_CODE_SESSION_ID"`
+   exits 0, **or**
 2. The project's `.claude/settings.local.json` carries `Edit`/`Write`/
    `MultiEdit` in `permissions.allow` (project-layer rules are the reliable
    layer — subagents do not dependably inherit user-level allows).

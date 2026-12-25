@@ -10,7 +10,8 @@ plan that cites memory but carries no live-source evidence (file:line or
 command output) does not get the flag; spec-gate then asks before edits.
 
 Hook protocol: reads canonical event JSON from stdin, writes empty stdout (allow).
-Side-effect: writes /tmp/agent-plan-approved with timestamp.
+Side-effect: writes /tmp/agent-plan-approved.d/<session_id> (see plan_approval.py), so the
+approval counts only in the window that gave it.
 """
 
 import json
@@ -19,13 +20,16 @@ import pathlib
 import re
 import stat
 import sys
-import time
 from datetime import datetime
 
-# Approval flag path. Overridable via AGENT_PLAN_FLAG so tests can exercise the
-# gate against a throwaway path instead of clobbering the live session flag that
-# spec-gate.py reads. Default is the shared /tmp location spec-gate expects.
-PLAN_FLAG = pathlib.Path(os.environ.get("AGENT_PLAN_FLAG", "/tmp/agent-plan-approved"))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import plan_approval  # noqa: E402
+from plan_approval import open_private_dir, prune_stale, safe_sid  # noqa: E402
+
+# Base path of the approval folder (<flag>.d) and the withheld markers. Overridable via
+# AGENT_PLAN_FLAG so tests can exercise the gate against a throwaway path instead of
+# clobbering live approvals. The default is the one path the readers look at.
+PLAN_FLAG = pathlib.Path(os.environ.get("AGENT_PLAN_FLAG", plan_approval.PLAN_FLAG))
 
 # Agent subagent_type values considered "plan-class"
 PLAN_AGENT_TYPES = {"Plan", "plan", "Explore", "explore", "planner"}
@@ -82,11 +86,6 @@ def memory_only_plan(plan: str) -> bool:
     return bool(MEMORY_CITATION.search(plan)) and not has_live_evidence(plan)
 
 
-def flag_session(flag: pathlib.Path) -> str:
-    m = re.search(r"session=(\S+)", _read(str(flag)) or "")  # _read: no FIFO blocking
-    return m.group(1) if m else ""
-
-
 # Per-session withheld markers live at <flag>.withheld.d/<session_id>, so a second
 # withheld session cannot overwrite the first one's record. The single file
 # <flag>.withheld (content = one session id) stays as the fallback slot: unsafe ids,
@@ -95,16 +94,11 @@ def flag_session(flag: pathlib.Path) -> str:
 #
 # /tmp is world-writable: every marker open is O_NOFOLLOW, the marker dir must be a
 # real 0700-style dir we own, and files must be regular files we own.
-SAFE_SID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+#
 # A marker that sees no plan-gate event (withhold / Agent|Task / ExitPlanMode) for
-# this long is pruned on the next withhold; every event for the session refreshes
-# its mtime. 7d so a weekend or overnight pause does not re-open the Agent path.
-STALE_SECONDS = 7 * 24 * 3600
+# STALE_SECONDS is pruned on the next withhold; every event for the session refreshes
+# its mtime, so a weekend or overnight pause does not re-open the Agent path.
 _NOFOLLOW = os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
-
-
-def safe_sid(sid: str) -> bool:
-    return bool(SAFE_SID.fullmatch(sid)) and ".." not in sid
 
 
 def legacy_marker() -> pathlib.Path:
@@ -146,15 +140,15 @@ def _write_all(fd: int, data: bytes) -> None:
         view = view[n:]
 
 
-def _unlink_if_same(path: str, ident: "tuple[int, int]") -> None:
+def _unlink_if_same(path: str, ident: "tuple[int, int]", dir_fd: "int | None" = None) -> None:
     """Remove path only if it is still the file we created/opened (dev, ino).
 
     The lstat->unlink gap cannot be closed on POSIX: a file swapped in inside it can still
     be removed. Accepted: for the approval flag the failure direction is "approval gone"."""
     try:
-        st = os.lstat(path)
+        st = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
         if (st.st_dev, st.st_ino) == ident:
-            os.unlink(path)
+            os.unlink(path, dir_fd=dir_fd)
     except OSError:
         pass
 
@@ -191,28 +185,11 @@ def _write_verified(name: str, content: str, dir_fd: "int | None" = None) -> boo
 
 def open_marker_dir(create: bool) -> "tuple[int | None, str]":
     """fd of the marker dir, or (None, reason). reason '' = merely absent."""
-    path = str(marker_dir())
-    if create:
-        try:
-            os.mkdir(path, 0o700)
-        except FileExistsError:
-            pass
-        except OSError as exc:
-            return None, f"mkdir failed: {exc.strerror}"
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except FileNotFoundError:
-        return None, ""
-    except OSError as exc:
-        return None, f"cannot open (symlink or not a directory?): {exc.strerror}"
-    st = os.fstat(fd)
-    if st.st_uid != os.geteuid():
-        os.close(fd)
-        return None, "owned by another user"
-    if st.st_mode & 0o022:
-        os.close(fd)
-        return None, "group/world-writable"
-    return fd, ""
+    return open_private_dir(str(marker_dir()), create)
+
+
+def open_approval_dir(create: bool) -> "tuple[int | None, str]":
+    return open_private_dir(str(PLAN_FLAG) + ".d", create)
 
 
 def legacy_session() -> str:
@@ -276,33 +253,6 @@ def migrate_legacy() -> None:
             pass
     finally:
         os.close(dfd)
-
-
-def prune_stale(dfd: int, keep: str) -> "list[str]":
-    """Drop owned regular marker files idle > STALE_SECONDS; never follows links."""
-    cutoff = time.time() - STALE_SECONDS
-    pruned: "list[str]" = []
-    try:
-        with os.scandir(dfd) as it:
-            names = [e.name for e in it]
-    except OSError:
-        return pruned
-    for name in names:
-        if name == keep or not SAFE_SID.fullmatch(name):
-            continue
-        try:
-            st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
-            if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
-                    or st.st_mtime >= cutoff):
-                continue
-            again = os.stat(name, dir_fd=dfd, follow_symlinks=False)  # revived meanwhile?
-            if again.st_mtime >= cutoff or (again.st_ino, again.st_dev) != (st.st_ino, st.st_dev):
-                continue
-            os.unlink(name, dir_fd=dfd)
-            pruned.append(name)
-        except OSError:
-            pass
-    return pruned
 
 
 def set_withheld(sid: str) -> "tuple[str, list[str], str]":
@@ -421,24 +371,50 @@ def clear_withheld(sid: str) -> None:
 
 
 def write_flag(sid: str) -> None:
-    # Same discipline as the withheld marker: no symlink follow, single link only,
-    # truncate after validation (a planted link must not get a victim file rewritten).
-    try:
-        data = f"approved at {datetime.now().isoformat()} session={sid}".encode("utf-8")
-        fd = _open_regular(str(PLAN_FLAG), os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
-    except (OSError, UnicodeError):
+    """Record this session's approval. No usable session id or folder: nothing is recorded,
+    and the readers keep asking."""
+    if not safe_sid(sid):
+        return
+    dfd, _ = open_approval_dir(True)
+    if dfd is None:
         return
     try:
-        st = os.fstat(fd)
+        # Same discipline as the withheld marker: no symlink follow, single link only,
+        # truncate after validation (a planted link must not get a victim file rewritten).
+        data = f"approved at {datetime.now().isoformat()} session={sid}".encode("utf-8")
+        fd = _open_regular(sid, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, dfd)
         try:
-            _write_all(fd, data)
-        except OSError:
-            # A flag without its session tail must not stay as an approval; drop only ours.
-            _unlink_if_same(str(PLAN_FLAG), (st.st_dev, st.st_ino))
+            st = os.fstat(fd)
+            try:
+                _write_all(fd, data)
+            except OSError:
+                # The readers judge the record by name, so a half-written one must not
+                # stay as an approval; drop only ours.
+                _unlink_if_same(sid, (st.st_dev, st.st_ino), dfd)
+        finally:
+            os.close(fd)
     except OSError:
         pass
     finally:
-        os.close(fd)
+        os.close(dfd)
+
+
+def clear_approval(sid: str) -> bool:
+    """Withdraw only this session's approval; True when none is left."""
+    if not safe_sid(sid):
+        return True
+    dfd, _ = open_approval_dir(False)
+    if dfd is None:  # absent, or a folder the readers do not trust either
+        return True
+    try:
+        os.unlink(sid, dir_fd=dfd)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    finally:
+        os.close(dfd)
+    return True
 
 
 def notice(message: str) -> None:
@@ -453,14 +429,7 @@ def withhold(sid: str) -> None:
         where, pruned, problem = set_withheld(sid) if sid else ("none", [], "")
     except Exception as exc:  # never let a recording failure pass silently
         where, pruned, problem = "none", [], f"internal error: {type(exc).__name__}"
-    cleared = False
-    if PLAN_FLAG.exists() and sid and flag_session(PLAN_FLAG) == sid:
-        try:
-            PLAN_FLAG.unlink()
-        except OSError:
-            pass
-    if not PLAN_FLAG.exists():
-        cleared = True
+    cleared = clear_approval(sid)
     base = (
         "plan-gate: plan cites memory without live-source evidence. Memory is a "
         "trigger, not proof - re-verify each factual claim against the source "
@@ -468,8 +437,8 @@ def withhold(sid: str) -> None:
     )
     if not sid:
         base += (
-            "The event has no session_id, so no withheld marker was recorded and a "
-            "plan-class Agent/Task dispatch may re-open the gate. "
+            "The event has no session_id, so no withheld marker was recorded; no "
+            "approval can be recorded for it either. "
         )
     elif where == "legacy":
         base += (
@@ -487,8 +456,8 @@ def withhold(sid: str) -> None:
         notice(base + "This session's approval flag is not set.")
     else:
         notice(
-            base + "Could not clear the approval flag (it belongs to another session "
-            "or is unowned/undeletable), so edits may still pass the spec-gate."
+            base + "Could not clear this session's approval flag (undeletable), so edits "
+            "may still pass the spec-gate."
         )
 
 

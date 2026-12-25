@@ -51,12 +51,34 @@ For interactive and autonomous tiers touching 3+ files:
 3. AI asks the user to approve or refine the plan (Phase 3 — Review)
 4. AI writes the plan to `/tmp/agent-plan-<slug>.md` (Phase 4 — Final Plan)
 5. AI starts implementation only after user approval (Phase 5 — exit plan-mode)
-   - Implemented as a flag file: `core/hooks/plan-gate.py` writes `/tmp/agent-plan-approved` on approval.
+   - Implemented as one file per session: `core/hooks/plan-gate.py` writes
+     `/tmp/agent-plan-approved.d/<session_id>` on approval, and the readers (`spec-gate.py`,
+     `plan-scope-allow.py`) look only for the `session_id` of the event they judge
+     (`core/hooks/plan_approval.py`).
+     - One window = one `session_id`. A subagent's tool events carry the `session_id` of the
+       window that started it (plus their own `agent_id`), so an approval covers the agents that
+       window dispatches and nobody else.
+     - The id changes on `/clear` and wherever else the runtime starts a new session. The
+       approval does not follow: `spec-gate.py` asks (or, in `dryrun`, advises) and the native
+       permission prompt comes back until a plan is approved again. On Claude Code nothing is
+       denied. `--resume` keeps the id, so it keeps the approval.
+     - An event without a filename-safe `session_id` is never approved.
+     - /tmp hardening: the folder must be a real directory owned by the hook's user and not
+       group/world-writable (created `0700`), the record a regular, own, single-link file; a
+       planted symlink, FIFO or hard link is not approval.
+     - Retention: `session-init.py` removes records idle for over 7 days when any window starts and
+       leaves the rest. An edit refreshes its session's record at most once a day. The macOS `/tmp`
+       cleaner drops a record after about 3 idle days (see the marker retention below); the window is
+       then asked again.
+     - Only Claude Code wires `plan-gate.py`, so a Codex or Antigravity session has no way to
+       record an approval; with `AGENT_SPEC_GATE_MODE=block` there, the gate never opens (the
+       Codex adapter turns each `ask` into a deny).
+     - Check from a shell (read-only; exit 0 = approved):
+       `python3 core/hooks/plan_approval.py "$CLAUDE_CODE_SESSION_ID"`
    - Source-first (W-8): a plan that cites memory but has no `file:line` / fenced
-     command-output evidence gets no flag (only this session's own flag is cleared; the flag
-     records `session=<id>`, consumers only test existence) and a re-verify notice. A
-     per-session marker `<flag>.withheld.d/<session_id>` keeps that session's plan-class
-     `Agent`/`Task` dispatches from re-opening the gate until a passing `ExitPlanMode`, which
+     command-output evidence gets no approval (this session's own record is removed) and a
+     re-verify notice. A per-session marker `<flag>.withheld.d/<session_id>` keeps that
+     session's plan-class `Agent`/`Task` dispatches from re-opening the gate until a passing `ExitPlanMode`, which
      removes only its own marker; consecutive withheld sessions no longer overwrite each other.
      Session ids must be filename-safe (`[A-Za-z0-9][A-Za-z0-9._-]*`, max 128, no `..`).
      - /tmp hardening: markers are opened `O_NOFOLLOW`; the marker dir must be a real directory
@@ -78,8 +100,7 @@ For interactive and autonomous tiers touching 3+ files:
        (`daily_clean_tmps_days="3"`, daily) removes files untouched for over 3 days, so the
        effective retention there is about 3 days, not 7.
    - W-8 limits: Claude-only (needs `ExitPlanMode` + `additionalContext`); regex heuristic that
-     misses paraphrases ("my notes", "earlier session"); the approval flag file is still global, so
-     a flag from another session is left in place and edits may pass; `spec-gate.py` only asks
+     misses paraphrases ("my notes", "earlier session"); `spec-gate.py` only asks
      when its mode is `block` (default `dryrun`); plan-class detection still substring-matches
      "plan" in Agent descriptions (e.g. "explanation").
 
@@ -131,6 +152,7 @@ The framework has dedicated skills for this:
 ## See also
 
 - [`../../core/hooks/plan-gate.py`](../../core/hooks/plan-gate.py)
+- [`../../core/hooks/plan_approval.py`](../../core/hooks/plan_approval.py)
 - [`../../rules/policy/plan-first-clarifying.md`](../../rules/policy/plan-first-clarifying.md)
 - [`../../skills/wrap/SKILL.md`](../../skills/wrap/SKILL.md)
 - [`../../skills/supervise/SKILL.md`](../../skills/supervise/SKILL.md)

@@ -142,11 +142,12 @@ route. Uncovered native tools do not inherit this guarantee; see the
 [capability matrix](benchmark/runtime-capability-matrix-2026-07.md).
 
 Plan-mode and TDD gates ship in observation mode. `plan-gate.py` is a `PostToolUse` hook —
-it *records* plan approval (writes `/tmp/agent-plan-approved` after `ExitPlanMode` or a
-plan-class `Agent`/`Task` dispatch) — and the flag has two wired consumers:
-`spec-gate.py` (`PreToolUse` on `Write|Edit|MultiEdit`) short-circuits its gate when the
-flag exists, and `plan-scope-allow.py` reads the same flag to auto-allow `Write`/`Edit`
-permission prompts for plan-approved work. Both `spec-gate.py` and `tdd-guard.py` default to `dryrun`
+it *records* plan approval (writes `/tmp/agent-plan-approved.d/<session_id>` after
+`ExitPlanMode` or a plan-class `Agent`/`Task` dispatch) — and the record has two wired
+consumers: `spec-gate.py` (`PreToolUse` on `Write|Edit|MultiEdit`) short-circuits its gate
+when the editing session has one, and `plan-scope-allow.py` reads the same record to
+auto-allow `Write`/`Edit` permission prompts for plan-approved work. Both ask
+`core/hooks/plan_approval.py`, so one window's approval never counts in another. Both `spec-gate.py` and `tdd-guard.py` default to `dryrun`
 (`AGENT_SPEC_GATE_MODE` / `AGENT_TDD_GUARD_MODE`), which logs would-block verdicts as
 advisory only; each returns a real deny only when explicitly set to `block` — see
 `docs/internal/harness-improvement-plan.md` P1-4/P1-8.

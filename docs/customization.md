@@ -204,8 +204,8 @@ path /home/you/personal-projects/
 **Accepted risk (documented):** a Bash-capable agent could spoof
 `git remote add origin` to a trusted owner. Bash is already a full-power
 surface with its own gates; the threat model here is *durable repo-file
-self-weakening*, the same accepted-risk class as the `/tmp/agent-plan-approved`
-flag. Tier consumption by `auto-ship.sh`/`supervise` (blocking `--auto-merge`
+self-weakening*, the same accepted-risk class as the plan approvals in
+`/tmp/agent-plan-approved.d`. Tier consumption by `auto-ship.sh`/`supervise` (blocking `--auto-merge`
 in collab) is backlog LE-2.
 
 ---

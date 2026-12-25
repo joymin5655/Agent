@@ -9,9 +9,9 @@
 # Polarity note: this is the harness's first permission-WEAKENING hook, so its fail-open
 # direction is SILENCE (keep asking) — the opposite of the deny-gates' fail-open-allow.
 #
-# The hook hardcodes the shared /tmp/agent-plan-approved flag (reader coupled to
-# plan-gate.py's writer, same contract as spec-gate.py), so the battery toggles the REAL
-# path and save/restores any live session's flag. Workspace root is pinned via
+# The approval path has no override (reader coupled to plan-gate.py's writer, same contract
+# as spec-gate.py), so the battery runs a copy of the hooks with that path moved into the
+# mktemp workdir. Workspace root is pinned via
 # AGENT_PROJECT_DIR to the mktemp workdir; the sink is redirected via
 # AGENT_PLAN_ALLOW_SINK so the repo stays clean.
 #
@@ -31,32 +31,18 @@ FAIL=0
 
 WORK="$(mktemp -d)"
 SINK="$WORK/plan-scope-allow.jsonl"
-# The hook hardcodes the shared flag path, and the reader must stay coupled to plan-gate.py's
-# writer, so run a COPY of core/hooks whose PLAN_FLAG points inside $WORK. The real
-# /tmp/agent-plan-approved (another live session may own it) is never touched; the battery
-# asserts its state is identical before and after.
-REAL_FLAG="/tmp/agent-plan-approved"
-real_state() {
-  python3 - "$REAL_FLAG" <<'PY'
-import hashlib, os, stat, sys
-p = sys.argv[1]
-try:
-    st = os.lstat(p)
-except OSError:
-    print("absent")
-    raise SystemExit
-body = ""
-if stat.S_ISREG(st.st_mode):
-    with open(p, "rb") as fh:
-        body = hashlib.sha256(fh.read()).hexdigest()
-print(st.st_ino, stat.S_IFMT(st.st_mode), st.st_nlink, st.st_uid, body)
-PY
-}
+# The readers take no path override (plan_approval.PLAN_FLAG), so run a COPY of core/hooks
+# whose PLAN_FLAG points inside $WORK. The real /tmp/agent-plan-approved.d holds other live
+# sessions' approvals and is never touched; the battery asserts that this session id's slot
+# in it is absent before and after.
+REAL_SLOT="/tmp/agent-plan-approved.d/test"
+real_state() { if [[ -e "$REAL_SLOT" || -L "$REAL_SLOT" ]]; then echo present; else echo absent; fi; }
 REAL_BEFORE="$(real_state)"
-FLAG="$WORK/plan-flag"
+FOLDER="$WORK/plan-flag.d"
+FLAG="$FOLDER/test"                 # the slot of the session the events carry
 HOOKS_COPY="$WORK/hooks-copy"
 cp -R "$REPO_ROOT/core/hooks" "$HOOKS_COPY"
-python3 - "$HOOKS_COPY/plan-scope-allow.py" "$FLAG" <<'PY' || { echo "FAIL: PLAN_FLAG substitution did not match exactly once"; exit 1; }
+python3 - "$HOOKS_COPY/plan_approval.py" "${FOLDER%.d}" <<'PY' || { echo "FAIL: PLAN_FLAG substitution did not match exactly once"; exit 1; }
 import sys
 path, flag = sys.argv[1:]
 src = open(path).read()
@@ -84,11 +70,13 @@ ln -s "$OUTSIDE" "$WORK/src/linkout"
 # ---------------------------------------------------------------------------
 
 # evt <tool_name> <file_path>
-evt() { printf '{"event":"PreToolUse","tool_name":"%s","tool_input":{"file_path":"%s"},"cwd":"%s"}' "$1" "$2" "$WORK"; }
+evt() { printf '{"event":"PreToolUse","session_id":"test","tool_name":"%s","tool_input":{"file_path":"%s"},"cwd":"%s"}' "$1" "$2" "$WORK"; }
 
-# set_flag <present|absent|dir|fifo|symlink|hardlink|foreign>: plant the flag slot in a given shape
+# set_flag <present|absent|dir|fifo|symlink|hardlink|foreign>: plant the session's slot in a
+# given shape. peer: only another session approved. folder-*: a good record in a bad folder.
 set_flag() {
-  rm -rf "$FLAG"
+  rm -rf "$FOLDER" "$WORK/folder-target"
+  mkdir -m 700 "$FOLDER"
   case "$1" in
     present)  : > "$FLAG" ;;
     dir)      mkdir "$FLAG" ;;
@@ -96,6 +84,10 @@ set_flag() {
     symlink)  : > "$WORK/flag-target"; ln -s "$WORK/flag-target" "$FLAG" ;;
     hardlink) : > "$WORK/flag-hl"; ln "$WORK/flag-hl" "$FLAG" ;;
     foreign)  : > "$FLAG"; chown 65534 "$FLAG" ;;
+    peer)     : > "$FOLDER/peer" ;;
+    folder-writable) : > "$FLAG"; chmod 777 "$FOLDER" ;;
+    folder-symlink)  : > "$FLAG"; mv "$FOLDER" "$WORK/folder-target"; ln -s "$WORK/folder-target" "$FOLDER" ;;
+    folder-foreign)  : > "$FLAG"; chown 65534 "$FOLDER" ;;
   esac
 }
 
@@ -247,14 +239,18 @@ run on present "$(evt Write "$WORK/migrations/m.sql")"
 if [[ "$(sink_lines)" == "1" ]]; then ok "h2-passthrough-writes-none"; else bad "h2-passthrough-writes-none" "sink lines=$(sink_lines)"; fi
 
 echo
-echo "=== AG16: only a regular, own, single-link file counts as approval ==="
+echo "=== AG16: only this session's regular, own, single-link file counts as approval ==="
 expect "ag16-dir-flag-silent"      on dir      Write "$WORK/src/x.ts" silent
 expect "ag16-fifo-flag-silent"     on fifo     Write "$WORK/src/x.ts" silent
 expect "ag16-symlink-flag-silent"  on symlink  Write "$WORK/src/x.ts" silent
 expect "ag16-hardlink-flag-silent" on hardlink Write "$WORK/src/x.ts" silent
 expect "ag16-regular-flag-allows"  on present  Write "$WORK/src/x.ts" allow
+expect "peer-approval-silent"      on peer     Write "$WORK/src/x.ts" silent
+expect "folder-writable-silent"    on folder-writable Write "$WORK/src/x.ts" silent
+expect "folder-symlink-silent"     on folder-symlink  Write "$WORK/src/x.ts" silent
 if [[ "$(id -u)" -eq 0 ]]; then
   expect "ag16-foreign-uid-flag-silent" on foreign Write "$WORK/src/x.ts" silent
+  expect "folder-foreign-silent" on folder-foreign Write "$WORK/src/x.ts" silent
 fi
 
 echo

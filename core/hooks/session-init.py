@@ -5,7 +5,8 @@ On new session start, reads the project agent registry (agents/master-registry.j
 or .claude/agents/registry.json) and emits a brief summary to stderr so the AI
 knows which specialist agents are available.
 
-Also cleans up per-session tmpfile flags from previous sessions.
+Also removes leftover tmpfile flags and plan approvals idle for over 7 days; other windows'
+live approvals stay.
 
 Hook protocol: reads stdin (ignored), writes empty stdout (allow). Stderr is
 informational and visible in the AI transcript.
@@ -23,6 +24,9 @@ import subprocess
 import time
 import types
 from typing import Optional
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import plan_approval  # noqa: E402
 
 
 def repo_root() -> pathlib.Path:
@@ -51,10 +55,12 @@ def find_registry(root: pathlib.Path) -> pathlib.Path | None:
 
 
 def cleanup_flags() -> None:
-    """Remove per-session tmpfile flags so old state doesn't leak across sessions."""
+    """Remove leftover tmpfile flags so old state doesn't leak across sessions."""
+    # Tests move the plan paths with AGENT_PLAN_FLAG, as in plan-gate.py.
+    plan_flag = os.environ.get("AGENT_PLAN_FLAG", plan_approval.PLAN_FLAG)
     flags = [
         "/tmp/agent-intent-feature",
-        "/tmp/agent-plan-approved",
+        plan_flag,  # one file for all windows: not read any more, but hooks of an older install do
         "/tmp/agent-harness-mode",
         "/tmp/agent-required-agents",
         "/tmp/agent-dispatched-agents",
@@ -66,6 +72,11 @@ def cleanup_flags() -> None:
             pass
         except OSError:
             pass
+
+    dfd, _ = plan_approval.open_private_dir(plan_flag + ".d", create=False)
+    if dfd is not None:
+        plan_approval.prune_stale(dfd, keep="")
+        os.close(dfd)
 
 
 def check_env() -> None:
