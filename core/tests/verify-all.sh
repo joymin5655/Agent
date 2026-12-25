@@ -474,11 +474,11 @@ run_serial() {
 
 # start_job <index> <cmd> — run one check in the background, isolated; `done` appears when it ends
 start_job() {
-  local dir="$WORK/job-$1" tmp
+  local dir="$WORK/job-$1" tmp root="${TMPDIR:-/tmp}"
   mkdir -p "$dir/home"
   [[ ! -f "${HOME:-}/.gitconfig" ]] || cp "$HOME/.gitconfig" "$dir/home/.gitconfig"
   # a sibling of the other temp dirs, not nested under WORK: batteries read the depth of TMPDIR
-  tmp="$(mktemp -d "${TMPDIR:-/tmp}/va.XXXXXX")" || die_usage "cannot create a job temp dir"
+  tmp="$(mktemp -d "${root%/}/va.XXXXXX")" || die_usage "cannot create a job temp dir"
   printf '%s\n' "$tmp" >> "$WORK/job-tmps"
   (
     export TMPDIR="$tmp" HOME="$dir/home"

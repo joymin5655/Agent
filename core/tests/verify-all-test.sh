@@ -672,8 +672,8 @@ printf '%s\n' "$LOCAL_PINNED" | grep -qxF 'gitleaks-allowlist-test.sh'; check "l
 
 echo
 echo "=== (23) --jobs: failures propagate, pins hold, blocks stay whole, jobs isolated and concurrent ==="
-# par <dir> [args] — the runner over a fixture dir
-par() { local d="$1"; shift; GITHUB_ACTIONS='' VERIFY_ALL_ENV=local VERIFY_ALL_TESTS_DIR="$d" VERIFY_ALL_SKIP_FIXED=1 bash "$RUNNER" "$@" 2>&1; }
+# par <dir> [args] — the runner over a fixture dir (a TEST_PARTS set by the caller must not leak in)
+par() { local d="$1"; shift; TEST_PARTS='' GITHUB_ACTIONS='' VERIFY_ALL_ENV=local VERIFY_ALL_TESTS_DIR="$d" VERIFY_ALL_SKIP_FIXED=1 bash "$RUNNER" "$@" 2>&1; }
 D=$(fresh_dir)
 write_pass_stub "$D/aaa-pass-test.sh"
 # two checks that only pass if they are running at the same time, then fail printing many lines
@@ -752,7 +752,7 @@ echo "=== Results: \$PASS passed, \$FAIL failed ==="
 EOF
 OUT="$(TEST_PARTS=3 bash "$D/battery.sh" 2>&1)"; RC=$?
 [[ $RC -eq 0 ]]; check "parts-green-exit-0" $?
-[[ "$(printf '%s\n' "$OUT" | grep '^ran ' | sort)" == "$(bash "$D/battery.sh" | grep '^ran ' | sort)" ]]
+[[ "$(printf '%s\n' "$OUT" | grep '^ran ' | sort)" == "$(TEST_PARTS='' bash "$D/battery.sh" | grep '^ran ' | sort)" ]]
 check "parts-run-each-case-once" $?
 printf '%s\n' "$OUT" | grep -qxF '=== Results: 7 passed, 0 failed ==='; check "parts-summed-tally" $?
 OUT="$(BAD=case5 TEST_PARTS=3 bash "$D/battery.sh" 2>&1)"; RC=$?

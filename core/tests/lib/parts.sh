@@ -59,7 +59,7 @@ run_in_parts() {
     wait "$pid" || rc=$?
     printf -- '--- part %d/%d ---\n' "$k" "$n"
     cat "$dir/$k.out"
-    if ! read -r p f c < "$dir/$k.tally" 2>/dev/null; then
+    if ! read -r p f c 2>/dev/null < "$dir/$k.tally"; then
       printf '  FAIL [part %d/%d] ended without a tally (exit %d)\n' "$k" "$n" "$rc" | tee -a "$dir/broken.out"
       fail=$((fail + 1))
       continue
