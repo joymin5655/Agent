@@ -14,8 +14,7 @@
 #      any import other than os / sys; `-I` would hide PyYAML.
 #
 # (1) static scan of every shipped shell file and of the shell code blocks in shipped skill, agent,
-#     command, rule and template Markdown (git ls-files minus core/tests, docs, evals, .github and
-#     the retired lanes in legacy/lanes-2026-10, which setup.sh no longer installs or links;
+#     command, rule and template Markdown (git ls-files minus core/tests, docs, evals and .github;
 #     legacy/codex-shell-wrap stays in scope as the documented fallback when Codex native hooks
 #     are off). A Python start that takes its program from -c, runs -m, or reads it from stdin
 #     (`-`, a here-doc, a here-string, a redirect or a pipe) needs -I or the drop-before-import
@@ -47,7 +46,7 @@ SCAN_OUT="$WORK/scan.out"
 (cd "$REPO_ROOT" && python3 -I -c '
 import re, subprocess, sys
 
-SKIP = ("core/tests/", "docs/", "evals/", "legacy/lanes-2026-10/", ".github/")
+SKIP = ("core/tests/", "docs/", "evals/", ".github/")
 # Markdown an agent runs commands from: only lines inside shell code blocks count.
 MD_DIRS = ("skills/", "extras/skills/", "agents/", "commands/", "rules/", "templates/")
 SHELL_FENCES = ("", "bash", "sh", "shell", "zsh", "console")

@@ -126,7 +126,7 @@ core/infra/codex-session.sh refactor-models      # codex
 
 These wrap the AI binary, register the session, run a 5-min heartbeat
 loop, and clean up on exit. There is no wrapper for Antigravity (`agy`;
-the retired Gemini CLI wrapper lives in `legacy/lanes-2026-10/gemini/`):
+the retired Gemini CLI wrapper is no longer shipped):
 use the manual form above with `AGENT=gemini`.
 
 ## R8 — User-explicit override

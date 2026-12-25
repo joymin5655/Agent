@@ -166,8 +166,9 @@ native contract.
 The direct Gemini CLI adapter is retired (2026-10-09): the shell wrapper
 (`gemini-shell-wrap.sh`) with its translator, the `gemini-worker.sh` /
 `gemini-preflight.sh` worker lane and the `gemini-session.sh` session wrapper
-now live in `legacy/lanes-2026-10/gemini/` (its README has the reasons), and
-`setup.sh --gemini` no longer exists. Individual Google AI Pro, Ultra, and
+are no longer shipped, and `setup.sh --gemini` no longer exists. Git history
+has the files and the reasons (0.16.3, commit `5338353`):
+`git show 5338353:legacy/lanes-2026-10/gemini/README.md`. Individual Google AI Pro, Ultra, and
 free-tier CLI access moved to Antigravity in June 2026, and the google worker
 lane has run through the Antigravity CLI since August 2026, so review and gate
 outcomes did not change.
@@ -218,7 +219,7 @@ This table is the **target contract** (XRH-02/03 acceptance criteria), not a
 description of shipped behavior. The shipped Claude adapter still fails **open**
 on a crashed or empty-output hook: it passes silently when a named core hook is
 missing (`hook-protocol.md` § 4, exit code 1). The retired Codex and Gemini shell
-wraps (now under `legacy/`) also discarded a failed hook's output and executed
+wraps also discarded a failed hook's output and executed
 the command. Until the native paths land, rule 5 above ("empty output =
 pass-through") is what actually happens on error.
 

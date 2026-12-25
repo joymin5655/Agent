@@ -50,7 +50,7 @@
 #
 # Extraction: after fence-stripping, text is tokenized on non-path characters and a token
 #   is a candidate iff it BEGINS with a known in-repo top segment
-#   (core|adapters|skills|agents|templates|rules|docs|hooks|scripts|evals) AND ends in a
+#   (core|adapters|skills|agents|templates|rules|docs|hooks|scripts|evals|legacy) AND ends in a
 #   .<ext> filename. These classes therefore never form a candidate (excluded BY
 #   CONSTRUCTION), which is why HEAD calibrates to 0:
 #     * URLs (github.com/…, https://…, youtu.be/…) — do not start with a listed segment.
@@ -58,8 +58,9 @@
 #       the ~ / $ / leading-slash / leading-dot breaks or disqualifies the token.
 #     * glob / placeholder / example tokens (*, **, <ai>, <slug>, {…}, …) — the special
 #       char splits the token before a valid file path can form.
-#   Additionally dropped: anything matching (^|/)legacy/, and the gate's own two scripts
-#   by EXACT path (they carry example phantom literals like core/tests/nonexistent.sh).
+#   Additionally dropped: <rev>:legacy/... (`git show <commit>:legacy/x.md` reads a retired file
+#   from git history, not from this tree), and the gate's own two scripts by EXACT path (they
+#   carry example phantom literals like core/tests/nonexistent.sh).
 #
 # Usage:
 #   bash core/tests/doc-reality.sh            # gate this repo (CI + local)
@@ -74,7 +75,7 @@ PLAN_REL="docs/internal/harness-improvement-plan.md"
 PLAN="$TARGET/$PLAN_REL"
 
 # (A) known in-repo top-level segments — a path ref must start with one of these.
-SEG='core|adapters|skills|agents|templates|rules|docs|hooks|scripts|evals|extras'
+SEG='core|adapters|skills|agents|templates|rules|docs|hooks|scripts|evals|extras|legacy'
 
 # self-exemption (EXACT path) — the gate + its test carry example phantom literals.
 SELF_EXEMPT=(
@@ -146,11 +147,11 @@ fence_balanced() {
 scan_paths_A() {
   awk "$FENCE_AWK"'
     infence==0' "$1" \
+    | sed -E 's#[A-Za-z0-9_./-]+:legacy/[A-Za-z0-9_./-]*# #g' \
     | tr -c 'A-Za-z0-9_./-' '\n' \
     | sed -E 's/[^A-Za-z0-9]+$//' \
     | sed -E 's#^\./##' \
     | grep -E "^($SEG)/[A-Za-z0-9_./-]*\.[A-Za-z0-9]+$" \
-    | grep -vE '(^|/)legacy/' \
     | sort -u
 }
 

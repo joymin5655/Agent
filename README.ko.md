@@ -183,8 +183,9 @@ Codex 훅은 기본적으로 fail-open입니다: 지원되지 않는 `ask` 판�
 
 Antigravity(agy 1.2.12)는 훅의 `{}`를 deny로 처리하므로 통과는 `ask`로, 코어의 `ask`는
 `force_ask`로 내보냅니다. view·MCP·브라우저 도구는 매칭되지 않습니다. 직접 쓰는 Gemini CLI
-어댑터(셸 래퍼, 네이티브 파일 쓰기 가로채기 없음)는 2026-10-09에 퇴역해
-[`legacy/lanes-2026-10/gemini/`](legacy/lanes-2026-10/gemini/README.md)로 옮겼습니다.
+어댑터(셸 래퍼, 네이티브 파일 쓰기 가로채기 없음)는 2026-10-09에 퇴역했습니다. 파일은
+이제 배포 트리에 없고 git 기록에 있습니다(0.16.3, 커밋 `5338353`):
+`git show 5338353:legacy/lanes-2026-10/gemini/README.md`.
 
 런타임별 상세와 우회 방법:
 [`adapters/codex/README.md`](adapters/codex/README.md) ·

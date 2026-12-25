@@ -288,9 +288,8 @@ def _git_toplevel(root: str) -> str:
 def session_edited_files(transcript_path: str) -> "set[str] | None":
     """Absolute paths THIS session edited, or None when that is unknowable.
 
-    Walks the transcript for Edit/Write/MultiEdit/NotebookEdit tool calls — the
-    same traversal legacy/top-edit-advisor/top-edit-advisor.py does — so the advisory can be
-    scoped to what the session actually touched.
+    Walks the transcript for Edit/Write/MultiEdit/NotebookEdit tool calls, so the
+    advisory can be scoped to what the session actually touched.
 
     Why it exists: get_changed_files() reports the whole dirty work tree with no
     session baseline, yet the advisory said "changed this session". Measured
@@ -299,7 +298,7 @@ def session_edited_files(transcript_path: str) -> "set[str] | None":
     the only exit is a verification record, so the honest answer ("not mine")
     had no effect.
 
-    Unlike top-edit-advisor, sidechain entries are KEPT: a subagent's edit is
+    Sidechain entries are KEPT: a subagent's edit is
     still this session's work, and dropping it would under-report the diff.
 
     None (not an empty set) when the transcript is missing or unreadable, so the

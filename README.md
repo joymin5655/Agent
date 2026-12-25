@@ -193,8 +193,9 @@ with `/hooks` — installing `hooks.json` alone does not enforce anything yet.
 
 Antigravity (agy 1.2.12) treats a hook's `{}` as a deny, so a pass-through is emitted as `ask`
 and a core `ask` as `force_ask`; view/MCP/browser tools are not matched. The direct Gemini CLI
-adapter (shell wrapper; no native file-write interception) was retired on 2026-10-09 and
-moved to [`legacy/lanes-2026-10/gemini/`](legacy/lanes-2026-10/gemini/README.md).
+adapter (shell wrapper; no native file-write interception) was retired on 2026-10-09. Its files
+are no longer in the tree; git history has them (0.16.3, commit `5338353`):
+`git show 5338353:legacy/lanes-2026-10/gemini/README.md`.
 
 Per-runtime details and workarounds:
 [`adapters/codex/README.md`](adapters/codex/README.md) ·
