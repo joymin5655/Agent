@@ -116,7 +116,8 @@ command word (`echo (a|b)`: a syntax error for bash, a glob group that can reach
 zsh; a subshell after `;`, `|`, `&&`, `{` or a keyword, and a `case` pattern, are not such a word),
 `$$` before a brace or a quote (bash keeps an unbalanced brace as text, zsh refuses it), a `$`
 followed by two line continuations (zsh then reads it as a plain character), a line continuation
-inside a token, a heredoc delimiter line whose match depends on a line continuation (for `<<-` bash
+inside a token (in a git read, where `unparseable` is allowed, a word split that way is joined
+instead), a heredoc delimiter line whose match depends on a line continuation (for `<<-` bash
 strips the tabs of the joined line, zsh those of the first physical line only), a blank or operator
 inside a `name[...]` or array-literal `[sub]=` subscript (bash keeps the span in one word), a
 redirection operator inside a `name=( ... )` literal (text for bash, a here-document or a refusal

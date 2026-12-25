@@ -605,6 +605,9 @@ RSH = "\x03"  # marks a value a command or a ${x#y} may have reshaped, quoted or
 IN = "\x04"  # leads a redirect target that is read from (< and <>)
 END = "\x05"  # closes the expansion that DYN or PH opened: $name, ${...}, $(...), `...`, <(...)
 UNK = "\x06"  # stands for a whole expansion while the shape of a word is compared with a directory name
+# argv word join: read `sec\<newline>rets` as the one word it is for the shells. Without it such a word makes the
+# line unparseable, which denies a stage-1 candidate but would let a git candidate through.
+JOIN = "join" in sys.argv[1:]
 SEC = re.compile((END + "*").join("secrets") + END + "*/", re.I)  # END may sit anywhere in it: ${A:-secrets}/k
 PATHY = re.compile(r"(?:^|\n)\S*" + SEC.pattern, re.I)  # secrets/ in the first token of a word: a path, not prose
 # ${name}, ${name:-word}, ${#name}: the value itself (or a default / alternate word, which is part of the text)
@@ -969,7 +972,8 @@ class Lexer:
                 self.i += 1
                 return
             if c == "\\" and self.i + 1 < self.n:
-                buf.append(s[self.i + 1])
+                if s[self.i + 1] != "\n":  # the shells drop a line continuation
+                    buf.append(s[self.i + 1])
                 self.i += 2
             elif c == "'":
                 if q:
@@ -1114,7 +1118,7 @@ class Lexer:
             elif c == "\\":
                 nxt = s[self.i + 1] if self.i + 1 < n else ""
                 if nxt == "\n":
-                    if self.i and s[self.i - 1] not in " \t\n|&;":
+                    if self.i and s[self.i - 1] not in " \t\n|&;" and not (JOIN and (inword or s[self.i - 1] == ")")):
                         raise Fail("line continuation inside a token")  # `(\<nl>(`: the shell joins the halves
                     self.i += 2
                 elif nxt:
@@ -3357,10 +3361,10 @@ _SECRET_TIMEOUT='g?timeout([[:space:]]+((-[A-Za-z]{0,63}[ks]|--[ks][a-z-]{0,63})
 # path (/usr/bin/install) does not hide it; `pip install`, `npm install`, `make install` are not it.
 _SECRET_CMD_START='(^|[;&|(`]|&&)[[:space:]]*(((env|nohup|time|command|exec|sudo|doas|nice|xargs|stdbuf)([[:space:]]+-[^[:space:]]+([[:space:]]+[^[:space:]-][^[:space:]]*)?)*|'"$_SECRET_TIMEOUT"'|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)[[:space:]]+)*([^[:space:]]*/)?install[[:space:]]+'  # supply-chain-scan: allow-literal wrapper names in a command-word regex, not a spawn
 _SECRET_MORE_READERS='base64|base32|basenc|sort|uniq|cut|paste|column|join|comm|expand|unexpand|fmt|shuf|cksum|b2sum|sha1sum|sha224sum|sha384sum|zgrep|bzgrep|xzgrep|iconv|split|look|vim|nano|emacs|jq|yq'
-_secrets_verdict() {
+_secrets_verdict() {  # _secrets_verdict <command> [join]
   # a python3 that is missing, exits non-zero or is killed leaves `error` behind, never an allow
   [[ -n "${_S5_PY-}" ]] || _load_s5_py
-  printf '%s\n' "$_S5_PY" | SCAN_INPUT="$1" SCAN_READERS="$_SECRET_MORE_READERS|$_SECRET_STAGE12_ONLY" python3 -I - 2>/dev/null || printf 'error'
+  printf '%s\n' "$_S5_PY" | SCAN_INPUT="$1" SCAN_READERS="$_SECRET_MORE_READERS|$_SECRET_STAGE12_ONLY" python3 -I - "${2:-}" 2>/dev/null || printf 'error'
 }
 _S5_BLOCK=""
 _S5_WHY=""
@@ -3368,25 +3372,33 @@ _S5_WHY=""
 # backslash to the next one. _SEC_TEXT is what they search: the command as written, followed - only when
 # it has such a line - by the command with those lines joined. The written form stays in it, so whatever
 # matched there (a `source` at the start of a line) still does; stage 2 always lexes the written form.
+# A comment ends with its line, backslash or not, and only a lexer can tell which # starts one: with a #
+# in the command a third form follows, in which the lines that hold a # are not joined to the next one.
 # An even number of backslashes at a line end is escaped backslashes, not a continuation (the last 63
 # characters are looked at, and nothing but backslashes there counts as one). A read loop, because a
 # global ${v//x/y} is quadratic in bash 3.2.
 _SEC_TEXT="$COMMAND"
-_sec_joined=""
 _CONT_RE='(^|[^\\])(\\\\)*\\$'
 if [[ "$COMMAND" == *$'\\\n'* ]]; then
-  _sec_parts=()
+  _sec_all=() _sec_code=()
   while IFS= read -r _sec_line; do
+    _sec_part="$_sec_line"$'\n'
     case "$_sec_line" in
-      *[!\\]\\) _sec_parts+=("${_sec_line%?}"); continue ;;
+      *[!\\]\\) _sec_part="${_sec_line%?}" ;;
       *\\)
         if (( ${#_sec_line} <= 63 )); then _sec_tail="$_sec_line"; else _sec_tail="${_sec_line: -63}"; fi
-        if [[ "$_sec_tail" =~ $_CONT_RE ]]; then _sec_parts+=("${_sec_line%?}"); continue; fi ;;
+        if [[ "$_sec_tail" =~ $_CONT_RE ]]; then _sec_part="${_sec_line%?}"; fi ;;
     esac
-    _sec_parts+=("$_sec_line"$'\n')
+    _sec_all+=("$_sec_part")
+    if [[ "$_sec_line" == *"#"* ]]; then _sec_part="$_sec_line"$'\n'; fi
+    _sec_code+=("$_sec_part")
   done <<< "$COMMAND"
-  printf -v _sec_joined '%s' "${_sec_parts[@]}"
-  _SEC_TEXT="$COMMAND"$'\n'"$_sec_joined"
+  printf -v _sec_joined '%s' "${_sec_all[@]}"
+  _SEC_TEXT+=$'\n'"$_sec_joined"
+  if [[ "$COMMAND" == *"#"* ]]; then
+    printf -v _sec_joined '%s' "${_sec_code[@]}"
+    _SEC_TEXT+=$'\n'"$_sec_joined"
+  fi
 fi
 # word gate of guards 5-11: each of their regexes requires secrets/ or .env
 _SEC=0
@@ -3407,9 +3419,7 @@ if (( _SEC )) && echo "$_SEC_TEXT" | grep -qiE "(cat|tac|nl|head|tail|less|more|
       _S5_WHY="The scan gave no usable answer (time or work budget, or an internal error), so the old deny stands." ;;
   esac
 elif (( _SEC )) && echo "$_SEC_TEXT" | grep -qiE 'git\s+.*(show|log|blame|annotate|cat-file|archive|format-patch|diff-tree|diff-index|config|interpret-trailers|commit|commit-tree|tag|merge|notes|fmt-merge-msg|credential-store|fast-export|fast-import|add|stage|rm|reset|restore|checkout|stash)\s+.*secrets/'; then
-  _S5_V=$(_secrets_verdict "$COMMAND")
-  # a continuation inside a word is unparseable to stage 2, and that passes here: judge the joined text
-  if [[ "$_S5_V" == unparseable && -n "$_sec_joined" ]]; then _S5_V=$(_secrets_verdict "$_sec_joined"); fi
+  _S5_V=$(_secrets_verdict "$COMMAND" join)
   case "$_S5_V" in
     inert | doubt | unparseable) ;;  # a scan that finished and found no read: allowed, as in 0.8.0
     reader) _S5_BLOCK="direct secrets/ access blocked (git history or config read)" ;;
