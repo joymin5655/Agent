@@ -74,6 +74,27 @@ class LegacyStoreTests(unittest.TestCase):
         self.assertFalse((self.root / ".agent").exists())
         self.assertFalse((self.root / ".worktrees").exists())
 
+    def test_lock_folder_stays_out_of_git_whichever_writer_comes_first(self) -> None:
+        writers = {
+            "state": lambda store: store.ensure(),
+            "feed": lambda store: store.append_event({"event": "started", "session_id": "s-1"}),
+        }
+        for name, write in writers.items():
+            with self.subTest(name):
+                root = Path(self.tmp.name) / name
+                subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
+                write(SessionStore(root))
+                status = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=root,
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual("", status.stdout)
+
+    def test_lock_folder_ignore_file_is_not_written_through_a_link(self) -> None:
+        outside = Path(self.tmp.name) / "outside"
+        self.store.lock_dir.mkdir(parents=True)
+        (self.store.lock_dir / ".gitignore").symlink_to(outside)
+        self.store.ensure()
+        self.assertFalse(outside.exists())
+
     def test_mixed_python_shell_claims_have_exactly_one_winner(self) -> None:
         ctx = multiprocessing.get_context("fork")
         barrier, queue = ctx.Barrier(6), ctx.Queue()
