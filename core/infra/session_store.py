@@ -127,10 +127,20 @@ class SessionStore:
             except FileNotFoundError:
                 pass
 
+    def _make_lock_dir(self) -> None:
+        self.lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            # The hooks write here in every checkout they run in, and the entries hold local paths and
+            # session ids, so the folder ignores itself. "x" also refuses a planted link.
+            with (self.lock_dir / ".gitignore").open("x") as f:
+                f.write("*\n")
+        except FileExistsError:
+            pass
+
     @contextmanager
     def transaction(self) -> Iterator[dict[str, Any]]:
         """Both the shell facade and Python API use this stable lock inode."""
-        self.lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._make_lock_dir()
         fd = os.open(
             self.transaction_lock,
             os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
@@ -401,7 +411,7 @@ class SessionStore:
             raise ValueError(f"unknown event type: {event.get('event')!r} (expected {EVENT_TYPES})")
         if not event.get("session_id"):
             raise ValueError("session_id is required")
-        self.lock_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._make_lock_dir()
         self.archive_feed_if_due()
         record = {"schema_version": SCHEMA_VERSION, "ts": _now_iso(), **event}
         with self.feed_file.open("a") as f:
