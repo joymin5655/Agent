@@ -452,6 +452,8 @@ report_check() {
     passed=$((passed + 1))
   else
     printf 'FAIL  %s\n' "$label"
+    # the assertions that failed, which may sit far above the tail
+    { grep -E '^ *FAIL ' "$out" || true; } | head -n 10 | sed 's/^/    /'
     tail -n 15 "$out" | sed 's/^/    /'
     failed=$((failed + 1))
   fi

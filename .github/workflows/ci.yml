@@ -124,11 +124,11 @@ jobs:
   verify:
     name: verify-all (shard ${{ matrix.shard }}/4 — unified runner, every core/tests check, no silent omission)
     runs-on: ubuntu-latest
-    # The serial run took ~31 min (call-worker-test.sh 640 s, pre-tool-guard-test.sh 509 s,
-    # log-origin-test.sh 278 s, ~100 more). `--shard K/N` splits it deterministically by the
-    # measured weights in core/tests/verify-all-weights.txt; the union of the 4 shards is
-    # exactly the full set (proven by verify-all-test.sh case 14). fail-fast is off so one red
-    # shard does not hide failures in the others.
+    # `--shard K/N` splits the check set deterministically by the measured weights in
+    # core/tests/verify-all-weights.txt, and `--jobs 4` runs four checks at once on each
+    # runner (4 vCPUs on a public repo; one at a time left three of them idle). The union of
+    # the 4 shards is exactly the full set (verify-all-test.sh cases 14 and 23). fail-fast is
+    # off so one red shard does not hide failures in the others.
     strategy:
       fail-fast: false
       matrix:
@@ -176,23 +176,7 @@ jobs:
       # gitleaks is not installed on this runner, so the runner reports it as a loud SKIP
       # (the dedicated secret-scan job enforces it).
       - name: Run this shard of the discovered check set
-        run: |
-          vmstat -n 15 > "$RUNNER_TEMP/vmstat.log" &
-          rc=0
-          bash core/tests/verify-all.sh --shard ${{ matrix.shard }}/4 --jobs 4 || rc=$?
-          echo "--- TEMP measurement: nproc=$(nproc)"; cat "$RUNNER_TEMP/vmstat.log"
-          exit $rc
-      - name: TEMP proof - same cases before and after the split
-        if: matrix.shard == 2 && always()
-        run: |
-          git fetch -q --depth 1 origin main
-          git show FETCH_HEAD:core/tests/pre-tool-guard-test.sh > core/tests/zz-old.sh
-          bash core/tests/zz-old.sh > "$RUNNER_TEMP/old.log" || true
-          TEST_PARTS=4 bash core/tests/pre-tool-guard-test.sh > "$RUNNER_TEMP/new.log" || true
-          rm core/tests/zz-old.sh
-          tail -n 1 "$RUNNER_TEMP/old.log" "$RUNNER_TEMP/new.log"
-          for f in old new; do grep -E '^  (ok|FAIL) ' "$RUNNER_TEMP/$f.log" | sed -E 's/ \([0-9.]+s\)$//' | sed -E 's#/tmp/[^ ]+##g' | sort > "$RUNNER_TEMP/$f.cases"; wc -l < "$RUNNER_TEMP/$f.cases"; done
-          diff "$RUNNER_TEMP/old.cases" "$RUNNER_TEMP/new.cases" && echo "CASES IDENTICAL"
+        run: bash core/tests/verify-all.sh --shard ${{ matrix.shard }}/4 --jobs 4
 
   plugin-path-install:
     name: plugin-path install smoke (marketplace/plugin cache → doctor guidance)
