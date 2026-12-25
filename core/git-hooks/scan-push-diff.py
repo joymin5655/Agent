@@ -15,15 +15,29 @@ import os
 import re
 import sys
 
+# A keyword also matches at the end of a longer name (MY_API_TOKEN). The first group are such
+# endings; the second are the names of secret-content-scan.py that no ending covers.
 DEFAULT_KEYWORDS = [
     "SERVICE_ROLE_KEY",
     "API_TOKEN",
     "API_KEY",
-    "STRIPE_SECRET_KEY",
-    "POLAR_API_KEY",
     "RC_SECRET_KEY",
     "PRIVATE_KEY",
     "CLIENT_SECRET",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SECRET_KEY",
+    "AWS_ACCESS_KEY_ID",
+    "GCP_SERVICE_ACCOUNT_KEY",
+    "STRIPE_SECRET_KEY",
+    "STRIPE_RESTRICTED_KEY",
+    "GITHUB_TOKEN",
+    "GITHUB_PAT",
+    "SLACK_TOKEN",
+    "SLACK_BOT_TOKEN",
+    "DATABASE_URL",
+    "DATABASE_PASSWORD",
+    "JWT_SECRET",
+    "SESSION_SECRET",
 ]
 
 if os.environ.get("AGENT_SECRET_KEYWORDS"):
@@ -53,7 +67,7 @@ SECRET_PATTERNS = [
         "Node fs.readFileSync() reading from .env*",
     ),
     (
-        rf"""\b(?:{KEYWORD_RE})\s*[:=]\s*['"][A-Za-z0-9_\-\.]{{20,}}['"]""",
+        rf"""(?:{KEYWORD_RE})\s*[:=]\s*['"][A-Za-z0-9_\-\.]{{20,}}['"]""",
         "hardcoded secret key value",
     ),
     (

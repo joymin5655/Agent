@@ -375,6 +375,26 @@ masked "JWT"            "t = \"eyJ$Q24.eyJ$Q24.$Q24\"" "eyJ$Q24.eyJ$Q24.$Q24"
 masked "keyword value"  "API_KEY = \"$Q24\""          "$Q24"
 
 echo
+echo "=== scan-push-diff.py: a key name with words in front, and the names of secret-content-scan.py ==="
+pushed() { printf '%s\n' "$1" | python3 "$HOOKS/scan-push-diff.py" >/dev/null 2>&1; }
+blocks() { local rc; pushed "$2"; rc=$?; [[ $rc -eq 1 ]]; check "$1" $?; }
+passes() { pushed "$2"; check "$1" $?; }
+for name in OPENAI_API_KEY MY_API_TOKEN APP_SERVICE_ROLE_KEY MY_CLIENT_SECRET MY_GITHUB_TOKEN RAPIDAPI_KEY; do
+  blocks "$name blocks" "$name = \"$Q24\""
+done
+IFS='|' read -r -a SOURCE_NAMES <<< "$(grep -o 'AWS_SECRET_ACCESS_KEY|[A-Z_|]*' "$REPO_ROOT/core/hooks/secret-content-scan.py")"
+MISSED=""
+for name in "${SOURCE_NAMES[@]}"; do pushed "$name: '$Q24'" && MISSED+=" $name"; done
+[[ ${#SOURCE_NAMES[@]} -ge 20 && -z "$MISSED" ]]; check "every name of secret-content-scan.py blocks (missed:$MISSED)" $?
+passes "placeholder <your-key> passes" 'OPENAI_API_KEY="<your-key>"'
+# shellcheck disable=SC2016  # the literal text of a variable reference is what is pushed
+passes "a variable reference passes" 'MY_API_TOKEN="$MY_API_TOKEN_FROM_THE_ENVIRONMENT"'
+# shellcheck disable=SC2016
+passes "a braced variable reference passes" 'DATABASE_URL="${DATABASE_URL_FROM_THE_ENVIRONMENT}"'
+passes "a short value passes" 'OPENAI_API_KEY="test-key"'
+passes "a longer name that goes on after the keyword passes" "GITHUB_PATH = \"$Q24\""
+
+echo
 echo "=== consumer repo: the remote URL is scanned ==="
 W="$(mkrepo url)"; link_hooks "$W"
 commit_text "$W" src/app.py "x = 1"

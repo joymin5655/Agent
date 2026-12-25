@@ -119,8 +119,9 @@
 # instead, so NO-ACCEPT cannot fire in that mode (GHOST is unaffected — ghost
 # logging isn't mode-gated).
 #
-# Exit code: ALWAYS 0. This is an observer, not a gate — a malformed log, a
-# missing file, or an internal parse hiccup must never fail a session or CI.
+# Exit code: 2 for a usage error (an option without its value), otherwise ALWAYS 0.
+# This is an observer, not a gate — a malformed log, a missing file, or an internal
+# parse hiccup must never fail a session or CI.
 # Every line that isn't valid-JSON-object is skipped and counted, never fatal.
 set -uo pipefail
 
@@ -141,6 +142,23 @@ REVIEW_MODE=0
 PROJECTS_ARG="${AGENT_GATE_PROJECTS:-}"
 WORKERS_ROOT="${AGENT_WORKERS_ROOT:-$HOME/.agent/workers}"
 
+usage() {
+    echo "usage: telemetry-digest.sh [path] [--window <days>] [--json]" >&2
+    echo "       telemetry-digest.sh --gates [--registry <md>] [--logs-dir <d>] [--projects <p1:p2>, merged with \$AGENT_GATE_PROJECTS] [--window <days>] [--fatigue <N>] [--stale-days <N>] [--json]" >&2
+    echo "       telemetry-digest.sh --model [--routing-log <path>] [--model-registry <path>] [--json]" >&2
+    echo "       telemetry-digest.sh --review [--window <days>] [--json]" >&2
+}
+
+# For an option that takes a value, called with what is left of "$@". With the value missing,
+# `shift 2` shifts nothing and the loop below would never end.
+need_value() {
+    if [[ $# -lt 2 || "$2" == --* ]]; then
+        echo "telemetry-digest: $1 needs a value" >&2
+        usage
+        exit 2
+    fi
+}
+
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --gates)
@@ -156,18 +174,22 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --routing-log)
+            need_value "$@"
             ROUTING_LOG_PATH="${2:-}"
             shift 2
             ;;
         --model-registry)
+            need_value "$@"
             MODEL_REGISTRY_PATH="${2:-}"
             shift 2
             ;;
         --registry)
+            need_value "$@"
             REGISTRY_PATH="${2:-}"
             shift 2
             ;;
         --logs-dir)
+            need_value "$@"
             LOGS_DIR="${2:-}"
             shift 2
             ;;
@@ -183,14 +205,17 @@ while [[ $# -gt 0 ]]; do
             fi
             ;;
         --fatigue)
+            need_value "$@"
             FATIGUE_THRESHOLD="${2:-50}"
             shift 2
             ;;
         --stale-days)
+            need_value "$@"
             STALE_DAYS="${2:-90}"
             shift 2
             ;;
         --window)
+            need_value "$@"
             WINDOW_DAYS="${2:-30}"
             shift 2
             ;;
@@ -199,10 +224,7 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         -h|--help)
-            echo "usage: telemetry-digest.sh [path] [--window <days>] [--json]" >&2
-            echo "       telemetry-digest.sh --gates [--registry <md>] [--logs-dir <d>] [--projects <p1:p2>, merged with \$AGENT_GATE_PROJECTS] [--window <days>] [--fatigue <N>] [--stale-days <N>] [--json]" >&2
-            echo "       telemetry-digest.sh --model [--routing-log <path>] [--model-registry <path>] [--json]" >&2
-            echo "       telemetry-digest.sh --review [--window <days>] [--json]" >&2
+            usage
             exit 0
             ;;
         *)

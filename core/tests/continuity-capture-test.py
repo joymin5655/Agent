@@ -8,6 +8,7 @@ import multiprocessing
 import stat
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -203,6 +204,165 @@ class CaptureTests(unittest.TestCase):
             self.assertNotIn("PRIVATE_MATERIAL", text)
         masked = cap.mask_text("Bearer " + token + " ?token=" + password)
         self.assertEqual(cap.mask_text(masked), masked)
+
+    def test_quoted_values_with_separators_and_escaped_quotes_are_masked(self) -> None:
+        tail = "efgh" + "1234"
+        value, red = "abcd" + tail, "[REDACTED:credential]"
+        for text, expected in (
+            (f'password="abcd,{tail}"', f'password="{red}"'),
+            (f"password='abcd;{tail}' next", f"password='{red}' next"),
+            (f'token = "abcd {tail}", other', f'token = "{red}", other'),
+            (f'client_secret: "it\'s {tail}"', f'client_secret: "{red}"'),
+            (f'password="ab\\"cd {tail}" end', f'password="{red}" end'),
+            (f'export PASSWORD=\\"{value}\\"', f'export PASSWORD=\\"{red}\\"'),
+            (f'{{\\"api_key\\": \\"abcd {tail}\\", \\"n\\": 1}}', f'{{\\"api_key\\": \\"{red}\\", \\"n\\": 1}}'),
+            (f'{{"password": "abcd, {tail}", "n": 1}}', f'{{"password": "{red}", "n": 1}}'),
+            (f"password='abcd{tail}\\' next", f"password='{red}' next"),
+            (f"password='abcd {tail}\\' next", f"password='{red}' next"),
+            # a bare value may hold backslashes and ends before the escaped quote around it
+            ('b\\"TOKEN=1\\\\n\\")', f'b\\"TOKEN={red}\\")'),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(cap.mask_text(text), expected)
+                self.assertEqual(cap.mask_text(expected), expected)
+
+    def test_masking_keeps_json_records_readable(self) -> None:
+        value, red = "abcd" + "1234efgh", "[REDACTED:credential]"
+        for command, expected in (
+            (f'export PASSWORD="{value}"; echo done', f'export PASSWORD="{red}"; echo done'),
+            (f'PASSWORD="ab cd {value}" run', f'PASSWORD="{red}" run'),
+            (f'echo "PASSWORD={value}"', f'echo "PASSWORD={red}"'),
+            (f'export TOKEN="abc\\"{value}"\nls', f'export TOKEN="{red}"\nls'),
+            (f'PASSWORD="ab cd {value}\\\\" run', f'PASSWORD="{red}" run'),
+        ):
+            with self.subTest(command=command):
+                once = json.loads(cap.mask_text(json.dumps({"command": command})))
+                self.assertEqual(once, {"command": expected})
+                nested = json.dumps({"input": json.dumps({"cmd": command})})
+                self.assertEqual(json.loads(json.loads(cap.mask_text(nested))["input"]), {"cmd": expected})
+
+    def test_json_records_are_masked_string_by_string(self) -> None:
+        red, value = "[REDACTED:credential]", "abcd " + "1234, efgh"
+        unclosed = {"input": {"cmd": "grep 'password=\"abcd'"}, "out": 'x"y'}
+        single = {"input": {"cmd": "grep \"password='abcd\""}, "out": "can't open"}
+        for record, expected in (
+            # an unclosed quote in one string does not run on into the next string
+            (unclosed, unclosed),
+            (single, single),
+            # an escaped backslash ends the value, not the quote behind it
+            ({"command": 'PASSWORD="abcd\\\\" && f("TOKEN=top secret 123")'},
+             {"command": f'PASSWORD="{red}" && f("TOKEN=top secret 123")'}),
+            ({"password": "abcd\\", "note": "hi"}, {"password": red, "note": "hi"}),
+            # the quote after a masked address or word keeps its backslash
+            ({"command": f'curl "https://h/?token={value[:4]}" "TOKEN={value[:4]}"'},
+             {"command": f'curl "https://h/?token={red}" "TOKEN={red}"'}),
+            # the value of a credential key goes whole, a number too
+            ({"api_key": value, "DB_PASSWORD": 12345678, "tokens": 12345678, "path": "a b"},
+             {"api_key": red, "DB_PASSWORD": red, "tokens": 12345678, "path": "a b"}),
+            ({"token": [value], "secret": [12345678, 1]}, {"token": [red], "secret": [red, 1]}),
+            # a quoted value may run over several lines
+            ({"command": "PASSWORD='abcd\n1234\n' run"}, {"command": f"PASSWORD='{red}' run"}),
+            ({"command": 'SECRET="abcd\nTOKEN=1234\n" run'}, {"command": f'SECRET="{red}" run'}),
+            # a line break is one here, not the letter n in front of the next word
+            ({"text": "a\nBearer abcdef12\n"}, {"text": "a\nBearer [REDACTED:authorization]\n"}),
+            # text and half an emoji keep their form
+            ({"text": "\ud55c\ud83d PASSWORD=abcd1234"}, {"text": f"\ud55c\ud83d PASSWORD={red}"}),
+        ):
+            for form, want in ((record, expected), ([1, record], [1, expected])):
+                for text in (json.dumps(form), json.dumps(form, separators=(",", ":")), json.dumps(form, indent=2)):
+                    with self.subTest(text=text):
+                        masked = cap.mask_text(text)
+                        self.assertEqual(json.loads(masked), want)
+                        self.assertEqual(cap.mask_text(masked), masked)
+                        self.assertEqual(json.loads(json.loads(cap.mask_text(json.dumps(text)))), want)
+                        masked.encode("utf-8")
+
+    def test_long_runs_do_not_stall_masking(self) -> None:
+        run = "\\" * 20000
+        start = time.monotonic()
+        for text in (run, "token=" + run, 'token=\\"abcd' + run, 'password="abcd' + run, "a1B2" * 20000):
+            cap.mask_text(text)
+        self.assertLess(time.monotonic() - start, 10)  # quadratic matching takes over a minute
+
+    def test_text_between_two_strings_is_not_taken_for_a_value(self) -> None:
+        for text in (
+            'grep "password=" notes.txt && echo "done"',
+            '{"command": "grep password=", "path": "notes.txt"}',
+            'url = "token=" + value + "&page=2"',
+            'password: ""\nname: "example"',
+            '{\\"cmd\\": \\"grep token=\\", \\"workdir\\": \\"/tmp\\"}',
+            # the closing quote of one string, then code up to the next one
+            'url.split("token=")[1].split("&")[0]',
+            'if s.startswith("token="):return s.strip("x")',
+            'grep("password=",x1,"foo")',
+            'm["secret:"].append("x y")',
+            '"token=".format(a, b)+"x"',
+            'a="token=";b=f(x)+"z"',
+            's["token=":join(a, b)]+"c"',
+            '{"x":"password="}, {"y":1}',
+            '"token="+f(a, b)+"x"',
+            # a space on either side of the text between two strings
+            'f("token=" + v+"x y")',
+            'echo "token="$TOKEN "done"',
+            # too short to be a value, and a quoted value with a space does not span lines
+            "token=1 x",
+            'token="ab1"',
+            'password="a b"',
+            'password="ab cd\nefgh"',
+            'password=\\"abcd\nefgh\\"',
+        ):
+            for form in (text, json.dumps({"command": text})):
+                with self.subTest(text=form):
+                    self.assertEqual(cap.mask_text(form), form)
+
+    def test_an_unclosed_quote_does_not_uncover_the_next_value(self) -> None:
+        value = "efgh" + "1234"
+        for text in (
+            f"password='ab cd, token='{value}' x",
+            f"password: 'ab;cd token:'{value}'",
+            f'password=\\"ab cd, token=\\"{value}\\" x',
+        ):
+            for form in (text, json.dumps({"command": text})):
+                with self.subTest(text=form):
+                    self.assertNotIn(value, cap.mask_text(form))
+
+    def test_every_name_hides_its_own_value(self) -> None:
+        value, red = "abcd" + "1234", "[REDACTED:credential]"
+        for text, expected in (
+            # a name without a value takes the next name, and that one still hides its value
+            (f"token:\npassword: {value}", f"token:\n{red} {red}"),
+            (f"TOKEN=\n'x.password': '{value}'", f"TOKEN=\n'{red}': '{red}'"),
+            (f'api_key: {value}secret:"ab {value}" x', f'api_key: {red}"{red}" x'),
+            (f'curl h/?token=$T;PASSWORD="{value}"', f'curl h/?token={red}"{red}"'),
+            (f'password="{red} {value}"', f'password="{red}"'),
+            # one word after the name is its value, with a name in it or not
+            (f"token:\n{value}", f"token:\n{red}"),
+            (f"password=mysecret:{value}", f"password={red}"),
+            ("password=topsecret=1", f"password={red}"),
+        ):
+            for form, want in ((text, expected), (json.dumps({"command": text}), json.dumps({"command": expected}))):
+                with self.subTest(text=form):
+                    self.assertEqual(cap.mask_text(form), want)
+
+    def test_one_word_quoted_values_may_start_with_punctuation(self) -> None:
+        red = "[REDACTED:credential]"
+        for lead in ")+:.":
+            with self.subTest(lead=lead):
+                for end in ("", "\\\\"):
+                    text = f'password="{lead}abcd' + f'1234{end}" next'
+                    self.assertEqual(cap.mask_text(text), f'password="{red}" next')
+
+    def test_quoted_secret_in_a_tool_call_never_reaches_an_artifact(self) -> None:
+        value = "abcd " + "efgh,1234"
+        rows = claude("claude-a")
+        rows[1]["message"]["content"].append(
+            {"type": "tool_use", "name": "Bash", "input": {"command": f'export PASSWORD="{value}"'}})
+        self.write(rows)
+        result = cap.capture(self.config, "claude", "claude-a", self.source)
+        for key in ("file", "digest"):
+            text = Path(result[key]).read_text()
+            self.assertNotIn("efgh", text)
+        self.assertIn("[REDACTED:credential]", Path(result["file"]).read_text())
 
     def test_explicit_redactor_unavailable_fails_closed(self) -> None:
         self.write(codex("thread-a"))
