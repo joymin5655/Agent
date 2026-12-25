@@ -3,63 +3,68 @@
 # Format: `<label> <seconds>`; blank lines and `#` comments are ignored. A label not listed here
 # weighs 1, which is right for the checks that each finish in under 5 s.
 #
-# Source: the `PASS <label> (Ns)` lines of GitHub Actions run 51703471663 (ubuntu-latest, 4 shards,
-# --jobs 4), 2026-12-25. Exception: pre-tool-guard-test.sh and log-origin-test.sh run the guard
-# battery in parts that use every core, so they are weighted by CPU cost (600), not wall seconds.
-# continuity-performance-test.sh is one long single-process check that sets its shard's wall time
-# (200-330 s), so it is weighted 600 too: that keeps its shard's other work, and contention, low.
+# Source: median of the `PASS <label> (Ns)` lines of ten full runs of main 7138b7d on GitHub Actions
+# (run 51721304585, ubuntu-latest, 4 shards, --jobs 4), 2026-12-25. Exceptions: pre-tool-guard-test.sh
+# and log-origin-test.sh run the guard battery in parts that use every core, so they are weighted by
+# CPU cost (600), not wall seconds. continuity-performance-test.sh is an estimate (25): its transcript
+# was cut from 200 MB to 20 MB after those runs.
 # Re-measure when a battery grows or shrinks materially; a stale weight only costs shard balance,
 # never correctness (every check still runs in exactly one shard).
 log-origin-test.sh 600
 pre-tool-guard-test.sh 600
-continuity-performance-test.sh 600
-risk-area-config-test.sh 109
-risk-area-wiring-test.sh 99
-setup-doctor-test.sh 70
-oob-label-guard-test.sh 63
-continuity-hook-test.sh 59
-shellcheck-gate.sh 56
-call-worker-test.sh 35
-pipefail-idiom-scan.sh 33
-loop-write-guard-test.sh 32
-council-escalation-gate-test.sh 25
-review-evidence-test.sh 25
-goal-spec-test.sh 24
-reorg-sync-test.sh 24
-commit-message-strip-test.sh 22
-adapter-parity.sh 21
-antigravity-adapter-test.sh 21
-circuit-breaker-test.sh 19
-floor-guard-test.sh 16
-hook-input-decode-residual-test.sh 16
-pre-push-scan-test.sh 16
-review-md-test.sh 16
-antigravity-worker-test.sh 15
-loop-run-test.sh 15
-writing-critique-test.sh 15
-completion-verify-test.sh 12
+risk-area-config-test.sh 118
+risk-area-wiring-test.sh 110
+setup-doctor-test.sh 82
+oob-label-guard-test.sh 70
+shellcheck-gate.sh 62
+continuity-hook-test.sh 55
+call-worker-test.sh 53
+reorg-sync-test.sh 50
+antigravity-worker-test.sh 32
+loop-write-guard-test.sh 31
+antigravity-adapter-test.sh 30
+pre-push-scan-test.sh 30
+writing-critique-test.sh 30
+commit-message-strip-test.sh 29
+council-escalation-gate-test.sh 26
+floor-guard-test.sh 26
+continuity-performance-test.sh 25
+adapter-parity.sh 24
+hook-input-decode-residual-test.sh 21
+review-gate-test.sh 21
+goal-spec-test.sh 19
+review-evidence-test.sh 19
+circuit-breaker-test.sh 18
+pipefail-idiom-scan.sh 18
+manager-audit-test.sh 16
+completion-verify-test.sh 14
+verify-observer-test.sh 14
 continuity-cache-test.sh 12
+loop-run-test.sh 12
+review-md-test.sh 12
+supervisor-goal-audit-test.sh 12
+supply-chain-scan-test.sh 12
+antigravity-native-hooks-test.sh 11
 continuity-capture-test.sh 11
-hook-input-decode-test.sh 11
-review-gate-test.sh 11
-supervisor-goal-audit-test.sh 11
-continuity-cli-test.sh 9
-verify-observer-test.sh 9
-evals-test.sh 8
-quality-gate-completion-test.sh 8
-codex-native-hooks-test.sh 7
-completion-gate-test.sh 7
+continuity-cli-test.sh 10
+telemetry-digest-test.sh 10
+hook-input-decode-test.sh 9
+quality-gate-completion-test.sh 9
+codex-native-hooks-test.sh 8
+grade-test.sh 8
+evals-test.sh 7
 impact-context-test.sh 7
-manager-audit-test.sh 7
-supply-chain-scan-test.sh 7
-codex-models-test.sh 6
+bootstrap-test.sh 6
+completion-gate-test.sh 6
+continuity-legacy-store-test.sh 6
+continuity-lifecycle-test.sh 6
 council-threshold-test.sh 6
 doc-reality-test.sh 6
 plan-converge-test.sh 6
-plan-gate-test.sh 6
-plugin-eval-compare-test.sh 6
-telemetry-digest-test.sh 6
-bootstrap-test.sh 5
-continuity-legacy-store-test.sh 5
+reference-judge-test.sh 6
+supervisor-goal-log-test.sh 6
+workflow-hook-test.sh 6
+codex-models-test.sh 5
+install-ownership-test.sh 5
+plan-gate-test.sh 5
 rubric-score-test.sh 5
-runtime-profile-test.sh 5
