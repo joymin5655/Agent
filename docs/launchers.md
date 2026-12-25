@@ -29,7 +29,8 @@ Adding a launcher: it must map to a rung already documented in
 `core/tests/doc-reality` conventions apply.
 
 `claude-ox` (Claude Code routed through the OpenRouter gateway) was retired
-2026-10-08 with that lane; see `legacy/lanes-2026-10/README.md`.
+2026-10-08 with that lane; git history has its template (0.16.3):
+`git show 5338353:legacy/lanes-2026-10/launchers/claude-ox.template`.
 
 See also: [`concepts/fable-5-prompting.md`](concepts/fable-5-prompting.md) —
 what changes about the dispatch prompts these launchers' sessions write,

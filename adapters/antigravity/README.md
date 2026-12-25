@@ -86,7 +86,7 @@ denial surfaced) — so the write path is "no file produced," not "provably
 gated." A code review needs neither write nor exec (it reads the diff from the
 prompt and emits findings text), so the worker runs default mode with
 `--dangerously-skip-permissions` FORBIDDEN, and — belt-and-suspenders, matching
-the retired grok lane (`legacy/lanes-2026-10/grok/`) — under an OS `sandbox-exec`
+the retired grok lane — under an OS `sandbox-exec`
 deny-write/deny-cred-read profile so the unproven write path cannot matter. See
 `antigravity-worker.sh`.
 

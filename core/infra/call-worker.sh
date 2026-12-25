@@ -12,7 +12,7 @@
 #   - backend.enabled: false -> loud refusal citing disabled_reason (never a
 #     silent fallback); backend.preflight argv is run first when present, and
 #     a failing preflight is the same loud-unavailable path.
-#   - backend.gateway (e.g. "kiro", retired 2026-10 — legacy/lanes-2026-10/):
+#   - backend.gateway (e.g. "kiro", retired 2026-10):
 #     the vendor is reached THROUGH another vendor's CLI. Such a backend is
 #     dispatched from a NEUTRAL, harness-owned working directory instead of the
 #     caller's cwd — see "Gateway isolation". No shipped backend uses it now.
@@ -21,7 +21,7 @@
 #
 # Gateway isolation (why gateway backends do not inherit the caller's cwd):
 #   A gateway CLI resolves its per-lane profile from the WORKING DIRECTORY first
-#   (the kiro lanes, retired 2026-10 — legacy/lanes-2026-10/: `--agent <name>`
+#   (the kiro lanes, retired 2026-10: `--agent <name>`
 #   read ./.kiro/agents/<name>.json before ~/.kiro/agents/<name>.json —
 #   measured, and the workspace copy won). This dispatcher is normally invoked
 #   from the repository under review, so that repository could ship

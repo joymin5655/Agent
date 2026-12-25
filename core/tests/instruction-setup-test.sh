@@ -49,7 +49,7 @@ fi
 grep -q 'cannot be combined with other install modes' "$WORK/reject.log" || {
     echo 'FAIL: mixed mode must be rejected by the mode-isolation guard, not by arg parsing'; exit 1
 }
-# --gemini retired 2026-10-09 (legacy/lanes-2026-10/gemini/): now an unknown arg, exit 2 before any install
+# --gemini retired 2026-10-09: now an unknown arg, exit 2 before any install
 if bash "$ROOT/setup.sh" --gemini > "$WORK/gemini.log" 2>&1 </dev/null; then
     echo 'FAIL: retired --gemini flag must be rejected'; exit 1
 fi

@@ -9,7 +9,8 @@
 #   (a) phantom path ref in a current-state doc          -> detected (exit 1), named
 #   (b) a clean doc-tree whose refs all resolve          -> PASS (exit 0)
 #   (c) URL / ~/home / <placeholder> / glob / .agent      -> NOT flagged (exclusions)
-#   (d) a listed-segment path under legacy/ (missing)     -> NOT flagged (legacy)
+#   (d) a missing legacy/ path                            -> flagged; the same path read from
+#       git history (<rev>:legacy/...)                    -> NOT flagged
 #   (e) backlog-count mismatch (declared != live P-rows)  -> detected (exit 1)
 #   (f) artifact-count mismatch (declared != live skills) -> detected (exit 1)
 #   (g) the REAL repo tree                                -> PASS (exit 0)
@@ -100,10 +101,13 @@ printf '%s\n' 'Runtime log goes to `.agent/logs/supervisor.jsonl` (never committ
 gate "$T"; [[ $RC -eq 0 ]]; check "runtime-path-not-flagged" $?
 
 echo
-echo "=== (d) a listed-segment path under legacy/ (missing) -> NOT flagged ==="
+echo "=== (d) a missing legacy/ path -> flagged; the same path in git history -> NOT flagged ==="
 T=$(fresh_tree)
-printf '%s\n' 'Old notes archived at `docs/legacy/old-thing.md` (removed).' > "$T/README.md"
-gate "$T"; [[ $RC -eq 0 ]]; check "legacy-not-flagged" $?
+printf '%s\n' 'See `legacy/old-lane/README.md` for the reasons.' > "$T/README.md"
+gate "$T"; [[ $RC -eq 1 && "$OUT" == *"legacy/old-lane/README.md"* ]]; check "missing-legacy-path-flagged" $?
+T=$(fresh_tree)
+printf '%s\n' 'Read `git show 5338353:legacy/old-lane/README.md` or `git show archive/v0:legacy/NOTE.md`.' > "$T/README.md"
+gate "$T"; [[ $RC -eq 0 ]]; check "legacy-in-git-history-not-flagged" $?
 
 echo
 echo "=== (d3) a doc UNDER .agent/ naming a missing listed-segment path -> NOT flagged (gitignored runtime, pruned) ==="

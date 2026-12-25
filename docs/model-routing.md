@@ -111,8 +111,8 @@ with 10+ edits, one at 65), with earlier single-fire advisories proven
 insufficient — ignored well past their first warning. `top-edit-advisor.py`
 added a third, accumulation-time layer: a PostToolUse advisory on the TOP model's own
 Write/Edit/MultiEdit calls that repeated every +15 measured edits instead of warning once.
-It was retired 2026-10-20 (unregistered; script and test kept under
-`legacy/top-edit-advisor/`), so the two dispatch-time hooks above plus `/supervise` now
+It was retired 2026-10-20 (unregistered; script and test since removed, see
+`docs/gate-registry.md` § Retired gates), so the two dispatch-time hooks above plus `/supervise` now
 carry the convention. It was advisory only: it never blocked and never switched a model.
 
 ## Intelligence placement — the advisor pattern
@@ -240,7 +240,7 @@ just what this doc recommends.
 | Claude Code — specialist pins | `model:` frontmatter, **enforced**: CI `validate-plugin` drift guard reconciles registry ↔ frontmatter | `agents/*.md`, `agents/master-registry.json` |
 | Claude Code — judgment unpinned / per-call MID (execution dispatch) & LOW overrides; coordination-cost check and worker-reuse (cache) | Convention, documented not CI-checked (frontmatter *absence*, call-time overrides, and call-time reuse-vs-spawn choices are not statically verifiable) | `skills/supervise/SKILL.md` Model policy |
 | Claude Code — decision-time reminder | `model-routing-advisor.py` (PreToolUse Task/Agent), advisory: one-line `additionalContext` nudge, never blocks, decision stays with the dispatcher | `core/hooks/model-routing-advisor.py`, `docs/gate-registry.md` GATE model-routing-advisor |
-| Claude Code — accumulation-time reminder | Retired 2026-10 (unregistered; script kept under `legacy/top-edit-advisor/`) | `legacy/top-edit-advisor/README.md` |
+| Claude Code — accumulation-time reminder | Retired 2026-10 (unregistered; script removed, git history has it) | `docs/gate-registry.md` § Retired gates |
 | Codex CLI | GPT-6 named profiles (per-profile config files): `quick` = LOW (`gpt-6-luna` @ low effort), `mid` = MID (`gpt-6.1-sol` @ medium effort, pinned like the other two), `deep` = TOP (`gpt-6.1-sol` @ high effort); `model_reasoning_effort` is the effort dial; all three set `[features] fast_mode = false` / `ultrafast_mode = false` so worker lanes run at standard speed instead of inheriting an interactive Fast `service_tier` | `adapters/codex/codex-config.toml.template` + `quick.config.toml.template` / `mid.config.toml.template` / `deep.config.toml.template` |
 | Antigravity (the live gemini lane) | Tiers keyed by model ID in a single tiers file the antigravity-worker resolves per call — MID/TOP entries, moved from the vendor-owned directory to a harness-owned path so an agy CLI reinstall can't silently reset the pin; `--effort` flag optional alongside the tier's own baked-in reasoning level | `~/.agent/antigravity-tiers.json` (installed from `adapters/antigravity/antigravity-tiers.json.template`), `adapters/antigravity/antigravity-worker.sh` |
 | Claude Code — purpose launchers | Session-start human choice of tier (`claude-build`/`claude-quick`/`claude-research`); a launcher presets the model before the session exists — the allowed side of the no-runtime-switching line | `adapters/claude-code/launchers/`, `docs/launchers.md` |
@@ -310,7 +310,7 @@ shared blind spot doesn't survive review.
   fake the council's independence signal; an absent lane is reported absent
   instead of silently substituted. The direct Gemini CLI adapter (shell wrap,
   `gemini-worker`, session wrapper, settings template) was retired on 2026-10-09
-  and moved to `legacy/lanes-2026-10/gemini/`; no backend references it (the
+  and is no longer shipped (see **Retired lanes** below); no backend referenced it (the
   `gemini` backend dispatches through `antigravity-worker`), so it held no
   council or gate vote.
 - **Retired lanes (2026-10-08).** The grok advisor lane (`advisor-third`,
@@ -318,9 +318,11 @@ shared blind spot doesn't survive review.
   `kiro-zhipu`, `kiro-anthropic`), the openrouter free advisor lane
   (`advisor-free`, `--with-free`) and the `claude-ox` launcher were retired by
   the maintainer. None held a council or gate vote, so review and gate outcomes
-  are unchanged. The files stay under `legacy/lanes-2026-10/` for reference;
-  its `README.md` has the reasons and what restoring a lane takes. The direct
-  Gemini CLI adapter followed on 2026-10-09 (see the Gemini backend note above).
+  are unchanged. The direct Gemini CLI adapter followed on 2026-10-09 (see the
+  Gemini backend note above). The files are no longer in the tree; git history
+  has them (0.16.3, commit `5338353`), and
+  `git show 5338353:legacy/lanes-2026-10/README.md` has the reasons and what
+  restoring a lane takes.
 - **Dispatcher: `core/infra/call-worker.sh <role> < prompt.md`** — captures
   the reply to `~/.agent/workers/<project-key>/<ts>-<role>.md` (key = sha256 of the
   caller's project root, first 12 hex; override with `AGENT_WORKERS_DIR`), appends
@@ -518,7 +520,7 @@ harness layer, not in this source.
   PreToolUse reminder (fixed classification, fixed message, no model logic),
   it never sets `permissionDecision`, and it never touches `model` — the
   dispatcher reads the nudge and still makes the call. The retired
-  `top-edit-advisor.py` (see `legacy/`) had the same shape one layer later: a deterministic
+  `top-edit-advisor.py` had the same shape one layer later: a deterministic
   PostToolUse reminder keyed on a measured edit count, never a decision. The boundary is
   narrower than "no automated behavior at decision time"; it is "no automated
   *decision*" — a reminder is inside that line, a classifier or a switch is not.
@@ -590,9 +592,10 @@ mapping was checked, not new mappings):
   dropped all OpenAI models and `claude-opus-5`, which IS registry territory:
   `kiro-openai` disabled (dated reason), its same-vendor fallbacks nulled on
   the codex roles, `kiro-anthropic-top` re-pinned to `claude-sonnet-4.5`
-  (`legacy/lanes-2026-10/kiro/README.md` § Tier ladder has the roster-recheck rule).
+  (`git show 5338353:legacy/lanes-2026-10/kiro/README.md` § Tier ladder has the
+  roster-recheck rule).
 
 - **2026-10-08** — lane roster trimmed to three vendors (maintainer decision):
-  the grok, kiro and openrouter worker lanes and the `claude-ox` launcher moved
-  to `legacy/lanes-2026-10/` (see **Retired lanes** above). The 2026-08-25
+  the grok, kiro and openrouter worker lanes and the `claude-ox` launcher were
+  retired (see **Retired lanes** above). The 2026-08-25
   entry records the wiring of lanes that no longer ship.
