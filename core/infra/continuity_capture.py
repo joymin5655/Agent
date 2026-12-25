@@ -15,7 +15,7 @@ import os
 import re
 import stat
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -32,57 +32,114 @@ _VENDOR = re.compile(
     r"|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}"
     r"|AIza[A-Za-z0-9_-]{20,})"
 )
-# A value is one of three forms. A quote may carry backslashes: in a JSON record a quote inside
-# a string is \", and in JSON inside JSON \\\". A quoted value with spaces or separators in it
-# starts neither with a space nor with punctuation that carries on the code after a string, so that
-# in split("token=")[1] the closing quote is not taken for an opening one. It ends neither with a
-# space nor with : or =, as then the quote opens the next value of an unclosed one.
-# A run of backslashes is only tried from its start, which keeps a long one from taking quadratic
-# time.
-_ASSIGNMENT = re.compile(
-    r"(?P<prefix>(?:(?<!\\)\\*[\"'])?(?:[A-Za-z_][A-Za-z0-9_.-]*"
-    r"(?:token|password|passwd|secret|api_key|apikey|private_key)"
-    r"|token|password|passwd|secret|api_key|apikey|private_key)(?:\\*[\"'])?\s*[:=]\s*)"
-    r"(?:"
-    # in plain quotes, on one line; a backslash escapes the next character
-    r"(?P<quote>[\"'])(?P<quoted>"
-    r"(?![\s),;:\]}+.])(?:\\.|(?!(?P=quote))[^\\\n]|\\(?=(?P=quote))){4,}(?<![\s:=])"
-    # one word may start with any punctuation
-    r"|[^\s\"',;\]}]{4,}"
-    r")(?P=quote)"
-    # in escaped quotes: may hold more deeply escaped quotes, and does not run past an escaped
-    # line break
-    r"|(?P<escaped>\\+[\"'])(?![\s),;:\]}+.])"
-    r"(?P<inner>(?:(?!(?P=escaped)|\\[nr])[^\n]|(?<=\\)(?P=escaped)){4,})"
-    r"(?<![\s:=])(?P=escaped)"
-    # bare: stops before an escaped quote, which belongs to the text around the value
-    r"|(?P<bare>(?=[^\s\"',;\]}]{4})(?:[^\s\\\"',;\]}]|\\+(?![\\\"']))+)"
-    r")", re.IGNORECASE
+_NAME = r"(?:token|password|passwd|secret|api_key|apikey|private_key)"
+# A name up to its value. Between them a line break may be written out (\n).
+_ASSIGNED = re.compile(_NAME + r"(?:\\*[\"'])?\s*[:=](?:\s|\\[nrt])*", re.IGNORECASE)
+# The forms of a value. First, in quotes with spaces or separators in it, on one line; a backslash
+# escapes the next character. It starts neither with a space nor with punctuation that carries on
+# the code after a string, so that in split("token=")[1] the closing quote is not taken for an
+# opening one, and it ends neither with a space nor with : or =, which lead up to a next value.
+_OPENED, _CLOSED = r"(?![\s),;:\]}+.])", r"(?<![\s:=])(?P=quote)"
+_QUOTED = re.compile(
+    r"(?P<quote>[\"'])" + _OPENED +
+    r"(?P<value>(?:\\.|(?!(?P=quote))[^\\\n]|\\(?=(?P=quote))){4,})" + _CLOSED
 )
+# The same in escaped quotes, as in a command inside a string: \" or, one level deeper, \\\". esc
+# escapes one character of the value, so esc and one more backslash are a backslash of the value
+# itself. A quote behind fewer backslashes ends the text around the value.
+_ESCAPED = re.compile(
+    r"(?P<quote>(?P<esc>\\+)(?P<mark>[\"']))" + _OPENED +
+    r"(?P<value>(?:(?!(?P=mark))[^\\\n]"
+    r"|(?P=esc)\\(?:(?P=esc)(?:\\|(?P=mark))|[^\\\"'\n])"
+    r"|\\(?!(?P=mark)|[\\nr])){4,})" + _CLOSED
+)
+# One word in quotes, maybe over several lines, and one word without. The latter stops before an
+# escaped quote, which belongs to the text around it.
+_WORD = re.compile(r"(?P<quote>[\"'])(?P<value>[^ \"',;\]}]{4,})(?P=quote)")
+_BARE = re.compile(r"(?P<value>(?=[^\s\"',;\]}]{4})(?:[^\s\\\"',;\]}]|\\+(?![\\\"]))+)")
+_JSON_STRING = r'"[^"\\]*(?:\\.[^"\\]*)*"'
+# A string or number of a JSON text, with its key. The first entry of a list belongs to the key.
+_JSON_ITEM = re.compile(
+    r"(?:(?P<key>" + _JSON_STRING + r")(?P<colon>\s*:\s*(?:\[\s*)*))?"
+    r"(?P<value>" + _JSON_STRING + r'|[^\s"{}\[\],:]+)'
+)
+_CREDENTIAL_KEY = re.compile(_NAME + r"\Z", re.IGNORECASE)
+_SURROGATE = re.compile("[\ud800-\udfff]")
 _AUTH = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9_+/=.-]{6,}", re.IGNORECASE)
 _URL_SECRET = re.compile(
-    r"([?&](?:token|key|api_key|secret|password|signature)=)[^\s&#\"']+", re.IGNORECASE
+    r"[?&](?:token|key|api_key|secret|password|signature)=(?P<value>[^\s&#\"']+)", re.IGNORECASE
 )
+_MASKED = re.compile(r"\[REDACTED:[\w-]+\]?")
 
 
 class CaptureError(RuntimeError):
     """Capture refused; messages contain fixed descriptions, never source values."""
 
 
+def _is_json(text: str) -> bool:
+    if not text.lstrip().startswith(("{", "[", '"')):
+        return False
+    try:
+        json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+def _values(text: str) -> Iterator[tuple[int, int]]:
+    """Where each name's own value is, also when the value before it ran on over that name."""
+    for url in _URL_SECRET.finditer(text):
+        yield url.span("value")
+    for name in _ASSIGNED.finditer(text):
+        for form in (_QUOTED, _ESCAPED, _WORD, _BARE):
+            value = form.match(text, name.end())
+            if value:
+                yield value.span("value")
+                break
+
+
+def _mask_values(text: str) -> str:
+    parts, done = [], 0
+    for start, end in sorted(_values(text)):
+        if _MASKED.fullmatch(text, start, end):
+            continue
+        if start >= done:
+            parts += [text[done:start], "[REDACTED:credential]"]
+        done = max(done, end)
+    return "".join(parts) + text[done:]
+
+
+def _mask_json_string(literal: str) -> str:
+    if not literal.startswith('"'):
+        return literal  # a number, true, false or null
+    text = json.loads(literal)
+    masked = _builtin_mask(text)
+    if masked == text:
+        return literal
+    # Escapes stay escapes: half an emoji written out could not be saved as UTF-8.
+    return json.dumps(masked, ensure_ascii=literal.isascii() or bool(_SURROGATE.search(masked)))
+
+
+def _mask_json_item(m: re.Match[str]) -> str:
+    key, value = m.group("key"), m.group("value")
+    if key is None:
+        return _mask_json_string(value)
+    masked = _mask_json_string(value)
+    if (_CREDENTIAL_KEY.search(json.loads(key)) and len(value.strip('"')) >= 4
+            and not _MASKED.fullmatch(value.strip('"'))):
+        masked = '"[REDACTED:credential]"'
+    return _mask_json_string(key) + m.group("colon") + masked
+
+
 def _builtin_mask(text: str) -> str:
     text = _PRIVATE_KEY.sub("[REDACTED:private-material]", text)
+    if _is_json(text):
+        # Tool calls are JSON. Each string is unescaped and masked on its own, so that no match
+        # runs on into the next string and the record stays valid.
+        return _JSON_ITEM.sub(_mask_json_item, text)
     text = _VENDOR.sub("[REDACTED:credential]", text)
     text = _AUTH.sub(lambda m: m.group(1) + " [REDACTED:authorization]", text)
-    text = _URL_SECRET.sub(lambda m: m.group(1) + "[REDACTED:credential]", text)
-
-    def replace(m: re.Match[str]) -> str:
-        value = m.group("quoted") or m.group("inner") or m.group("bare")
-        if value.startswith("[REDACTED:"):
-            return m.group(0)
-        quote = m.group("quote") or m.group("escaped") or ""
-        return m.group("prefix") + quote + "[REDACTED:credential]" + quote
-
-    return _ASSIGNMENT.sub(replace, text)
+    return _mask_values(text)
 
 
 def _masker(config: dict[str, Any]) -> Callable[[str], str]:
