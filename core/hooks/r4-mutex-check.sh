@@ -29,9 +29,35 @@ if ! command -v jq >/dev/null 2>&1; then
   exit 0
 fi
 
+# Every Bash and MCP call pays for this hook, so its usual path (no shared resource named) starts one jq
+# and one git and nothing else: paths are split with parameter expansion, and the patterns below run
+# only when a word they need is in the command.
+_R4_DIR="${BASH_SOURCE[0]%/*}"
+[[ "$_R4_DIR" != "${BASH_SOURCE[0]}" ]] || _R4_DIR=.
 # shellcheck source=event_decode.sh
-source "$(dirname "${BASH_SOURCE[0]}")/event_decode.sh"
-decode_event_input r4-mutex-check.sh ask
+source "$_R4_DIR/event_decode.sh"
+
+# r4_read_event: event name, tool name and command from $INPUT, in one jq. Fails (on the same condition
+# as the check in decode_event_input) when jq rejects the event or it is not shaped like one.
+HOOK_EVENT="" TOOL_NAME="" COMMAND=""
+r4_read_event() {
+  local fields
+  fields=$(printf '%s' "$INPUT" | jq -r '
+    if type == "object" and ((.tool_input | type) as $t | $t == "object" or $t == "null")
+    then ((.hook_event_name // .event // ""), (.tool_name // .tool // "") | tostring | split("\n") | join(" ")),
+         (.tool_input.command // "")
+    else error("not an event") end' 2>/dev/null) || return 1
+  HOOK_EVENT="${fields%%$'\n'*}"
+  fields="${fields#"$HOOK_EVENT"}"
+  fields="${fields#$'\n'}"
+  TOOL_NAME="${fields%%$'\n'*}"
+  fields="${fields#"$TOOL_NAME"}"
+  COMMAND="${fields#$'\n'}"
+}
+if ! r4_read_event; then
+  decode_event_input r4-mutex-check.sh ask   # rewrites $INPUT into something jq accepts, or asks and exits
+  r4_read_event
+fi
 
 # ---------------------------------------------------------------------------
 # Resolve canonical repo root (handles worktrees) — needed both by the
@@ -40,8 +66,9 @@ decode_event_input r4-mutex-check.sh ask
 resolve_canonical_root() {
   local common_dir root
   if common_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
-    if [[ "$(basename "$common_dir")" == ".git" ]]; then
-      root="$(dirname "$common_dir")"
+    if [[ "${common_dir##*/}" == ".git" ]]; then
+      root="${common_dir%/*}"
+      root="${root:-/}"
     else
       root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
     fi
@@ -79,8 +106,6 @@ resolve_session_id() {
   fi
   echo "$sid"
 }
-
-HOOK_EVENT=$(printf '%s' "$INPUT" | jq -r '.hook_event_name // .event // ""' 2>/dev/null) || HOOK_EVENT=""
 
 case "$HOOK_EVENT" in
   WorktreeCreate|WorktreeRemove)
@@ -123,19 +148,30 @@ case "$HOOK_EVENT" in
     ;;
 esac
 
-TOOL_NAME=$(printf '%s' "$INPUT" | jq -r '.tool_name // .tool // ""')
-COMMAND=$(printf '%s' "$INPUT" | jq -r '.tool_input.command // ""')
-
 # ---------------------------------------------------------------------------
 # Resource detection — match tool call to a known shared resource.
 # Built-in patterns first; a project can ADD triggers for its own resources (below).
 # ---------------------------------------------------------------------------
 RESOURCE=""
 
+# r4_names_tool: the command holds a word that every Bash pattern below needs one of. Long text skips the
+# search and goes to the patterns: past that length bash 3.2 is slower than the greps it would save.
+r4_names_tool() {
+  local word
+  if (( ${#COMMAND} > 8000 )); then return 0; fi
+  for word in supabase prisma knex sequelize-cli alembic django-admin rails firebase vercel netlify \
+    wrangler fly workflow; do
+    if [[ "$COMMAND" == *"$word"* ]]; then return 0; fi
+  done
+  return 1
+}
+
 case "$TOOL_NAME" in
   Bash)
+    if ! r4_names_tool; then
+      :
     # Database migration commands (multiple frameworks)
-    if echo "$COMMAND" | grep -qE '(^|[;&|`(])\s*(npx|pnpm|npm exec)?\s*(supabase|prisma|knex|sequelize-cli)\s+(db\s+push|migrate\s+(up|deploy)|migration\s+(up|apply|run))'; then
+    elif echo "$COMMAND" | grep -qE '(^|[;&|`(])\s*(npx|pnpm|npm exec)?\s*(supabase|prisma|knex|sequelize-cli)\s+(db\s+push|migrate\s+(up|deploy)|migration\s+(up|apply|run))'; then
       RESOURCE=production-db
     elif echo "$COMMAND" | grep -qE '(alembic\s+upgrade|django-admin\s+migrate|rails\s+db:migrate)'; then
       RESOURCE=production-db
@@ -165,7 +201,7 @@ esac
 # config file mentions `resources`, so a project without it pays nothing. PyYAML missing ->
 # hook_config warns on stderr and the yml triggers stay inactive (json still applies).
 if [[ -z "$RESOURCE" ]] && [[ "$TOOL_NAME" == "Bash" || "$TOOL_NAME" == mcp__* ]]; then
-  _HC_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/hook_config.py"
+  _HC_PY="$_R4_DIR/hook_config.py"
   if [[ -f "$_HC_PY" ]] && command -v python3 >/dev/null 2>&1; then
     for _cfg in "$ROOT/.agent/hook-config.yml" "$ROOT/.agent/hook-config.json"; do
       if [[ -f "$_cfg" ]] && grep -q 'resources' "$_cfg" 2>/dev/null; then

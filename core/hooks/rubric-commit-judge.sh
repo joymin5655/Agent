@@ -20,6 +20,9 @@ command -v jq >/dev/null 2>&1 || exit 0
 
 INPUT="$(cat 2>/dev/null)"
 [[ -z "$INPUT" ]] && exit 0
+# this hook sees every Bash call: an event that does not hold the word cannot be a commit, so stop
+# before the first process (JSON never has to escape these letters, and Claude Code does not)
+[[ "$INPUT" == *commit* ]] || exit 0
 CMD="$(echo "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null)"
 [[ -z "$CMD" ]] && exit 0
 # Only fire after `git commit` patterns (excludes plumbing variants).

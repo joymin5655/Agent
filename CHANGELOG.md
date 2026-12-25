@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The hooks that run on every Bash call start far fewer programs. For `ls` in Claude Code,
+  `pre-tool-guard.sh` went from 41 programs to 2, `r4-mutex-check.sh` from 13 to 3, and all hooks of
+  one call together from 0.77 s of CPU time to 0.19 s (0.61 s in 0.16.3; measured back to back on one
+  Mac). No rule changed: a rule's pattern now runs only when a word it cannot match without is in the
+  command, and `core/tests/hook-fork-budget-test.sh` holds the counts and the decisions.
+  - `pre-tool-guard.sh`, `r4-mutex-check.sh`: the word search runs inside bash. Commands over 8,000
+    characters, and letters that a case-insensitive grep may take for s, k or i, go to every pattern
+    as before.
+  - `adapters/claude-code/adapter.sh`: reads the session id without starting Python, and does not
+    start `loop-write-guard.py`, `verify-observer.py` or `floor-guard.py` for an event those hooks do
+    nothing with (no loop session; no verification or floor word in the command).
+  - `circuit-breaker.py` is no longer registered on Claude Code's `PostToolUse`. That event only
+    follows a call that succeeded, and there the hook only dropped old records, which its
+    `PostToolUseFailure` path does itself. Codex keeps the registration it needs.
+  - `rubric-commit-judge.sh` stops before its first program when the event does not hold `commit`.
+
 ### Fixed
 - `pre-push` in a repo that does not vendor `core/` (the `.git-hooks-framework` symlink that
   `setup.sh --project` makes): the pushed-diff secret scan and the remote-URL credential scan looked

@@ -331,7 +331,7 @@ against https://code.claude.com/docs/en/hooks (checked 2026-09-26).
 
 | Event | Stdin fields (beyond the common set in §2) | Wired to | Why |
 |---|---|---|---|
-| `PostToolUseFailure` | `tool_name`, `tool_input`, `tool_use_id`, `error` | `circuit-breaker.py` (matcher `Bash`) | Direct failure signal — the hook previously had to infer a Bash failure by parsing `PostToolUse` output; this event reports it without parsing. |
+| `PostToolUseFailure` | `tool_name`, `tool_input`, `tool_use_id`, `error` | `circuit-breaker.py` (matcher `Bash`) | Direct failure signal — the hook previously had to infer a Bash failure by parsing `PostToolUse` output; this event reports it without parsing. On Claude Code it is the hook's only event: `PostToolUse` follows successful calls, where the hook has nothing to count. |
 | `SessionEnd` | — (no matcher-relevant field) | `session-close.sh` (`timeout: 2`) | Lock/resource release only. All hooks on this event share a 1.5s default budget; the explicit `timeout: 2` keeps `session-close.sh` (already the heavier cleanup) within its own small headroom without slowing `SessionEnd` for anyone else. Heavier Stop-time work (quality gate, brain capture) stays on `Stop`, which has no such shared-budget constraint. |
 | `PreModelSwitch` | `to_model` | `session-tier-observer.py` | Advisory: logs and flags a runtime model switch against the "no-runtime-switching" tier policy before it happens. |
 | `PostModelSwitch` | `from_model`, `to_model` | `session-tier-observer.py` | Same script, after the switch — records what actually changed. |

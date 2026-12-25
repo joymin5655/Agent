@@ -9,7 +9,9 @@ Claude Code's native hook protocol (stdin event JSON + stdout decision JSON)
 adapter exists only to:
 
 1. Resolve `<hook-name>` → `core/hooks/<hook-name>` absolute path.
-2. Exec the hook with stdin/stdout/stderr/exit-code untouched.
+2. Run the hook with stdin/stdout/stderr/exit-code untouched. Three Python hooks that nearly
+   always have nothing to do on a Bash call are skipped when the event shows that
+   (`nothing_to_do` in `adapter.sh`).
 3. Silently no-op if the hook file is missing (never block Claude Code on
    infra glitches — only block on actual policy violations).
 

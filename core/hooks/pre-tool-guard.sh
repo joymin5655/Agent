@@ -427,9 +427,46 @@ if __name__ == "__main__":
     raw = sys.stdin.buffer.read().decode("utf-8", "surrogateescape")
     sys.stdout.buffer.write(strip(raw).encode("utf-8", "surrogateescape"))
 PY
-SCAN_CMD=$(printf '%s' "$COMMAND" | python3 -I -c "$_STRIP_PY"
-) || SCAN_CMD="$COMMAND"
+# The stripper returns a command without a message option as is (its QUICK test: a blank, then -...m or
+# --message), so such a command does not start python. The blank is written as "no word character and
+# no dash", which holds for every character python counts as one.
+_GATE_MAX=8000
+SCAN_CMD="$COMMAND"
+_MSG_RE='[^[:alnum:]_-](-[A-Za-z]*m|--message)'
+if (( ${#COMMAND} > _GATE_MAX )) || [[ "$COMMAND" =~ $_MSG_RE ]]; then
+  SCAN_CMD=$(printf '%s' "$COMMAND" | python3 -I -c "$_STRIP_PY") || SCAN_CMD="$COMMAND"
+fi
 [[ -z "$SCAN_CMD" && -n "$COMMAND" ]] && SCAN_CMD="$COMMAND"
+
+# Word gates. Most rules below hand the command to `echo | grep`, which starts two processes, and a
+# harmless command used to pay for every rule (about 110 processes, a quarter second of CPU).
+# A regex can only match text that holds a word it requires, and [[ ]] looks for a word without a
+# process, so a rule asks for that word first:
+#   has  TEXT WORD...  - TEXT holds one of the words
+#   hasi TEXT WORD...  - the same for the `grep -i` rules (ASCII case is ignored)
+# A gate must be NECESSARY for its regex: it may let a command through to grep that grep then
+# rejects, but must never be false where the regex matches. All gates stand open (every grep runs, as
+# before) for a long command, because bash 3.2 matches long text slowly, and for one that holds
+# U+017F, U+212A or U+0131, which `grep -i` can take for s, k and i in a UTF-8 locale.
+_GATES_OPEN=0
+if (( ${#COMMAND} > _GATE_MAX )); then _GATES_OPEN=1; fi
+case "$COMMAND" in *$'\xc5\xbf'* | *$'\xe2\x84\xaa'* | *$'\xc4\xb1'*) _GATES_OPEN=1 ;; esac
+has() {
+  local text="$1" word
+  if (( _GATES_OPEN )); then return 0; fi
+  shift
+  for word in "$@"; do
+    if [[ "$text" == *"$word"* ]]; then return 0; fi
+  done
+  return 1
+}
+hasi() {
+  local rc=0
+  shopt -s nocasematch
+  has "$@" || rc=1
+  shopt -u nocasematch
+  return $rc
+}
 
 # 1. Broad destructive deletion — any rm -rf / -fr target that starts at /, ~, $HOME, ${HOME}
 #    or .. is denied, except a literal path below a temp root (/tmp, /private/tmp, /var/folders
@@ -470,19 +507,21 @@ if [[ "$COMMAND" != *$'\n'* && "$COMMAND" =~ $_RM_SINGLE_RE ]]; then
   _rm_single=1
 fi
 _rm_broad=0
-while IFS= read -r _rm_seg; do
-  read -r -a _rm_words <<< "$_rm_seg"
-  for _rm_t in "${_rm_words[@]:2}"; do
-    if [[ "$_rm_t" == -* ]] || ! [[ "$_rm_t" =~ $_RM_BROAD_RE ]]; then
-      continue
-    fi
-    if (( _rm_single )) && [[ "$_rm_t" =~ $_RM_TMP_RE ]] \
-      && ! [[ "$_rm_t" =~ $_RM_DOTSEG_RE ]] && _rm_tmp_parent_ok "$_rm_t"; then
-      continue
-    fi
-    _rm_broad=1
-  done
-done < <(printf '%s\n' "$SCAN_CMD" | grep -oE 'rm[[:space:]]+(-rf|-fr)([[:space:]]+[^[:space:];&|<>()]+)+')
+if has "$SCAN_CMD" -rf -fr; then
+  while IFS= read -r _rm_seg; do
+    read -r -a _rm_words <<< "$_rm_seg"
+    for _rm_t in "${_rm_words[@]:2}"; do
+      if [[ "$_rm_t" == -* ]] || ! [[ "$_rm_t" =~ $_RM_BROAD_RE ]]; then
+        continue
+      fi
+      if (( _rm_single )) && [[ "$_rm_t" =~ $_RM_TMP_RE ]] \
+        && ! [[ "$_rm_t" =~ $_RM_DOTSEG_RE ]] && _rm_tmp_parent_ok "$_rm_t"; then
+        continue
+      fi
+      _rm_broad=1
+    done
+  done < <(printf '%s\n' "$SCAN_CMD" | grep -oE 'rm[[:space:]]+(-rf|-fr)([[:space:]]+[^[:space:];&|<>()]+)+')
+fi
 if (( _rm_broad )); then
   log_violation destructive "broad rm -rf blocked"
   emit_deny "Broad rm -rf to root / home / parent blocked.
@@ -492,7 +531,7 @@ FIX: delete the specific target explicitly (e.g. rm -rf ./<dir>) after verifying
 fi
 
 # 2. Force push to protected branches
-if echo "$SCAN_CMD" | grep -qE 'git\s+push\s+.*--force.*\s+(main|master)'; then
+if has "$SCAN_CMD" --force && echo "$SCAN_CMD" | grep -qE 'git\s+push\s+.*--force.*\s+(main|master)'; then
   log_violation destructive "force push to main/master blocked"
   emit_deny "Force push to main/master blocked.
 WHY: R6 — rewriting a protected branch's history breaks every other clone and open PR based on it.
@@ -501,7 +540,7 @@ FIX: push to a feature branch and open a PR; on your own branch use git push --f
 fi
 
 # 3. git reset --hard
-if echo "$SCAN_CMD" | grep -qE 'git\s+reset\s+--hard'; then
+if has "$SCAN_CMD" --hard && echo "$SCAN_CMD" | grep -qE 'git\s+reset\s+--hard'; then
   log_violation destructive "git reset --hard blocked"
   emit_deny "git reset --hard blocked.
 WHY: destructive guard — it discards uncommitted work with no recovery path.
@@ -3027,10 +3066,24 @@ PY
 _DG_ASK=""
 # cheap pre-filter on the quote-stripped text: only commands that name a judged verb pay for the scan
 _DG_RE='(^|[^[:alnum:]_.-])(git|rm|find|rsync|env|printenv|export|declare|typeset|set|ps|eval|sh|bash|zsh|dash|ksh|ash|command|builtin)([^[:alnum:]_-]|$)|/proc/[^/ ]+/environ'
-_DG_FLAT=$(printf '%s' "$SCAN_CMD" | tr -d "\\\\\"'")
-_DG_JOIN=$(printf '%s' "$SCAN_CMD" | tr -d "\\\\\"'\n")
-if printf '%s' "$_DG_FLAT" | grep -qiE "$_DG_RE" || printf '%s' "$_DG_JOIN" | grep -qiE "$_DG_RE" \
-   || printf '%s' "$SCAN_CMD" | grep -qF "\$'" ; then
+# (a text without a quote, a backslash or a newline is its own stripped form)
+_DG_FLAT="$SCAN_CMD"
+if has "$SCAN_CMD" "\\" '"' "'"; then _DG_FLAT=$(printf '%s' "$SCAN_CMD" | tr -d "\\\\\"'"); fi
+_DG_JOIN="$_DG_FLAT"
+if has "$SCAN_CMD" $'\n'; then _DG_JOIN=$(printf '%s' "$SCAN_CMD" | tr -d "\\\\\"'\n"); fi
+# _dg_named TEXT: TEXT matches _DG_RE. In [[ =~ ]] the whole text is one string, not one per line, and
+# that finds the same words: a newline is in both negated classes around the name, and the /proc
+# pattern can only match more.
+_dg_named() {
+  local rc=0
+  if (( _GATES_OPEN )); then printf '%s' "$1" | grep -qiE "$_DG_RE"; return; fi
+  shopt -s nocasematch
+  [[ "$1" =~ $_DG_RE ]] || rc=1
+  shopt -u nocasematch
+  return $rc
+}
+if _dg_named "$_DG_FLAT" || { [[ "$_DG_JOIN" != "$_DG_FLAT" ]] && _dg_named "$_DG_JOIN"; } \
+   || { has "$SCAN_CMD" "\$'" && printf '%s' "$SCAN_CMD" | grep -qF "\$'"; }; then
   [[ -n "${_S5_PY-}" ]] || _load_s5_py
   [[ -n "${_G3_PY-}" ]] || _load_g3_py
   _DG_OUT=$({ printf '%s\n' "$_S5_PY"; printf '%s\n' "$_G3_PY"; } | python3 -I - lib 3<<<"$SCAN_CMD" 2>/dev/null) || _DG_OUT=""
@@ -3075,13 +3128,13 @@ fi
 # python/perl/node -e, and scripts written then run evade it). AGENT_WORKER_YES and
 # AGENT_AUTHOR_VENDOR are NOT listed: /council-review sets both in its own commands after
 # the person approves (YES cannot lift a policy cap, and the author list only adds).
-_CMD_RO=$(printf '%s' "$SCAN_CMD" | tr -d "\\\\\"'")
+_CMD_RO="$_DG_FLAT"
 _RO_NAMES='(AGENT_REVIEW_OVERRIDE|AGENT_WORKERS_DIR|AGENT_LOGS_DIR|AGENT_WORKER_POLICY_CMD|AGENT_BACKENDS_FILE|GITHEAD_[0-9a-fA-F]+)'
 _RO_LEAD='(^|[;&|({`]|(^|[[:space:];&|(])(ba|z|da|k)?sh([[:space:]]+-[A-Za-z]+)*[[:space:]]+-[A-Za-z]*c[A-Za-z]*[[:space:]]+|(^|[[:space:]])eval[[:space:]]+)[[:space:]]*((then|do|else|elif|if|while|until|time|!)[[:space:]]+)*'
-if echo "$_CMD_RO" | grep -qE "(^|[^A-Za-z0-9_])${_RO_NAMES}[:+]?=" \
+if has "$_CMD_RO" AGENT_ GITHEAD_ && { echo "$_CMD_RO" | grep -qE "(^|[^A-Za-z0-9_])${_RO_NAMES}[:+]?=" \
    || echo "$_CMD_RO" | grep -qE "${_RO_LEAD}(export|declare|typeset|local|readonly|read|mapfile|readarray|printf[[:space:]]+-v)[[:space:]]+[^;&|]*${_RO_NAMES}" \
    || { echo "$_CMD_RO" | grep -qE "${_RO_LEAD}set[[:space:]]+(-[A-Za-z]*a|-o[[:space:]]+allexport)" \
-        && echo "$_CMD_RO" | grep -qE "${_RO_NAMES}"; }; then
+        && echo "$_CMD_RO" | grep -qE "${_RO_NAMES}"; }; }; then
   log_violation review-override "agent attempted to set a gate-config variable (AGENT_REVIEW_OVERRIDE/AGENT_WORKERS_DIR/AGENT_LOGS_DIR/AGENT_WORKER_POLICY_CMD/AGENT_BACKENDS_FILE/GITHEAD_*)"
   emit_deny "Setting AGENT_REVIEW_OVERRIDE, AGENT_WORKERS_DIR, AGENT_LOGS_DIR, AGENT_WORKER_POLICY_CMD, AGENT_BACKENDS_FILE or GITHEAD_* from an agent command is blocked.
 WHY: review-override guard — these control the risk-area commit review gate (user-only escape, evidence-ledger location, merged heads) and the paid worker lanes (usage policy, lane registry); an agent setting one could approve its own commit or its own spend.
@@ -3116,13 +3169,13 @@ _ENV_UNSET_LONG='--(u|un|uns|unse|unset)'
 _ENV_IGNORE_LONG='--(i|ig|ign|igno|ignor|ignore|ignore-|ignore-e|ignore-en|ignore-env|ignore-envi|ignore-envir|ignore-enviro|ignore-environ|ignore-environm|ignore-environme|ignore-environmen|ignore-environment)'
 _EXEC_CLEAR='(^|[^A-Za-z0-9_.-])exec([[:space:]]+-[A-Za-z]+|[[:space:]]+-a[[:space:]]+[^[:space:];&|]+)*[[:space:]]+-[A-Za-z]*c[A-Za-z]*([[:space:]]|$)'
 _EXEC_CLEAR_Q="(^|[^A-Za-z0-9_.-])exec([[:space:]]+-[A-Za-z]+|[[:space:]]+-a[[:space:]]+${_QVAL}+)*[[:space:]]+-[A-Za-z]*c[A-Za-z]*([[:space:]]|$)"
-if echo "$_CMD_RO" | grep -qE "${_UNSET_LEAD}unset[[:space:]]+([^;&|]*[^A-Za-z0-9_;&|])?${_UNSET_NAMES}([^A-Za-z0-9_]|$)" \
+if has "$_CMD_RO" AGENT_ call-w && { echo "$_CMD_RO" | grep -qE "${_UNSET_LEAD}unset[[:space:]]+([^;&|]*[^A-Za-z0-9_;&|])?${_UNSET_NAMES}([^A-Za-z0-9_]|$)" \
    || echo "$SCAN_CMD" | grep -qE "${_UNSET_LEAD_Q}unset[[:space:]]+([^;&|]*[^A-Za-z0-9_;&|])?${_UNSET_NAMES}([^A-Za-z0-9_]|$)" \
    || echo "$_CMD_RO" | grep -qE "${_ENV_WORD}${_ENV_SPLIT}(-[A-Za-z0-9]*u[[:space:]]*|${_ENV_UNSET_LONG}(=|[[:space:]]+))${_UNSET_NAMES}([^A-Za-z0-9_]|$)" \
    || { { echo "$_CMD_RO" | grep -qE "${_ENV_WORD}${_ENV_SPLIT}(-[A-Za-z0-9]*i[A-Za-z0-9]*|-|${_ENV_IGNORE_LONG})([[:space:]]|$)" \
           || echo "$_CMD_RO" | grep -qE "$_EXEC_CLEAR" \
           || echo "$SCAN_CMD" | grep -qE "$_EXEC_CLEAR_Q"; } \
-        && echo "$_CMD_RO" | grep -qE '(^|[^A-Za-z0-9_])call-w'; }; then
+        && echo "$_CMD_RO" | grep -qE '(^|[^A-Za-z0-9_])call-w'; }; }; then
   log_violation review-override "agent attempted to remove AGENT_WORKER_POLICY_CMD/AGENT_BACKENDS_FILE from the environment"
   emit_deny "Removing AGENT_WORKER_POLICY_CMD or AGENT_BACKENDS_FILE from the environment (unset, env -u, or env -i around call-worker) is blocked.
 WHY: review-override guard — without the usage policy call-worker.sh takes AGENT_WORKER_YES=1 alone as approval and would pass a cap the policy holds, and the lane registry decides which company each lane is; an agent clearing either could approve its own spend.
@@ -3149,10 +3202,11 @@ _LEDGER_NAME='((reviews|review-override)\.jsonl|agent-author-vendors)'
 _LEDGER="(^|[[:space:]/=])${_LEDGER_NAME}"
 _LEDGER_Q='[/"'"'"']'"${_LEDGER_NAME}"
 _WRITE_VERBS='tee|cp|mv|ln|dd|rsync|scp|install|truncate|rm|unlink|shred|unzip|7z|tar|gpg|openssl|age'
-if echo "$_CMD_RO" | grep -qiE ">[>|]?[[:space:]]*([^[:space:];&|]*/)?${_LEDGER_NAME}" \
+if hasi "$_CMD_RO" review agent-author-vendor .agent/worker \
+   && { echo "$_CMD_RO" | grep -qiE ">[>|]?[[:space:]]*([^[:space:];&|]*/)?${_LEDGER_NAME}" \
    || echo "$_CMD_RO" | grep -qiE "(^|[^A-Za-z0-9_./-])(${_WRITE_VERBS})[[:space:]]+([^;&|]*[[:space:]/=])?(${_LEDGER_NAME}|\.agent/workers)" \
    || echo "$_CMD_RO" | grep -qiE "(^|[^A-Za-z0-9_./-])sed[[:space:]]+[^;&|]*-[A-Za-z]*i[^;&|]*${_LEDGER}" \
-   || echo "$SCAN_CMD" | grep -qiE "open\([^)]*${_LEDGER_Q}[^)]*,[[:space:]]*[\"'][abwx+]"; then
+   || echo "$SCAN_CMD" | grep -qiE "open\([^)]*${_LEDGER_Q}[^)]*,[[:space:]]*[\"'][abwx+]"; }; then
   log_violation evidence-ledger "agent command writes a review evidence ledger"
   emit_deny "Writing a review evidence ledger (reviews.jsonl / review-override.jsonl / agent-author-vendors) from an agent command is blocked.
 WHY: evidence-ledger guard — these files are the proof the commit gate trusts (the review rows, the user's overrides, and which companies' lanes wrote this branch) and are written only by call-worker.sh and review-evidence.py; an agent-written or emptied one would forge a review.
@@ -3161,7 +3215,7 @@ FIX: produce the row by running /council-review (call-worker.sh appends it); rea
 fi
 
 # 4. Risk Area #1 — production data (DROP/TRUNCATE TABLE) — ASK (user confirms)
-if echo "$SCAN_CMD" | grep -qiE '(DROP\s+TABLE|TRUNCATE\s+TABLE)'; then
+if hasi "$SCAN_CMD" table && echo "$SCAN_CMD" | grep -qiE '(DROP\s+TABLE|TRUNCATE\s+TABLE)'; then
   log_violation production-data "DROP/TRUNCATE TABLE requires user confirmation" "ask"
   emit_ask "DROP/TRUNCATE TABLE — user confirmation required (Risk Area #1: production-data).
 WHY: a dropped or truncated table is unrecoverable without a verified backup.
@@ -3300,7 +3354,10 @@ _secrets_verdict() {
 }
 _S5_BLOCK=""
 _S5_WHY=""
-if echo "$COMMAND" | grep -qiE "(cat|tac|nl|head|tail|less|more|awk|sed|grep|egrep|fgrep|rg|ag|bat|hexdump|xxd|od|strings|dd|fold|rev|tee|cp|mv|ln|md5sum|shasum|sha256sum|sha512sum|wc|diff|cmp|gunzip|bunzip2|bzip2|bzcat|xz|xzcat|unxz|lzma|lz4cat|tar|unzip|7z|zip|gpg|openssl|age|rsync|scp|$_SECRET_MORE_READERS|$_SECRET_STAGE12_ONLY)\s+.*secrets/"; then
+# word gate of guards 5-11: each of their regexes requires secrets/ or .env
+_SEC=0
+if hasi "$COMMAND" secrets/ .env; then _SEC=1; fi
+if (( _SEC )) && echo "$COMMAND" | grep -qiE "(cat|tac|nl|head|tail|less|more|awk|sed|grep|egrep|fgrep|rg|ag|bat|hexdump|xxd|od|strings|dd|fold|rev|tee|cp|mv|ln|md5sum|shasum|sha256sum|sha512sum|wc|diff|cmp|gunzip|bunzip2|bzip2|bzcat|xz|xzcat|unxz|lzma|lz4cat|tar|unzip|7z|zip|gpg|openssl|age|rsync|scp|$_SECRET_MORE_READERS|$_SECRET_STAGE12_ONLY)\s+.*secrets/"; then
   _S5_V=$(_secrets_verdict "$COMMAND")
   case "$_S5_V" in
     inert) ;;
@@ -3315,7 +3372,7 @@ if echo "$COMMAND" | grep -qiE "(cat|tac|nl|head|tail|less|more|awk|sed|grep|egr
       _S5_BLOCK="direct secrets/ access blocked (scan did not finish)"
       _S5_WHY="The scan gave no usable answer (time or work budget, or an internal error), so the old deny stands." ;;
   esac
-elif echo "$COMMAND" | grep -qiE 'git\s+.*(show|log|blame|annotate|cat-file|archive|format-patch|diff-tree|diff-index|config|interpret-trailers|commit|commit-tree|tag|merge|notes|fmt-merge-msg|credential-store|fast-export|fast-import|add|stage|rm|reset|restore|checkout|stash)\s+.*secrets/'; then
+elif (( _SEC )) && echo "$COMMAND" | grep -qiE 'git\s+.*(show|log|blame|annotate|cat-file|archive|format-patch|diff-tree|diff-index|config|interpret-trailers|commit|commit-tree|tag|merge|notes|fmt-merge-msg|credential-store|fast-export|fast-import|add|stage|rm|reset|restore|checkout|stash)\s+.*secrets/'; then
   _S5_V=$(_secrets_verdict "$COMMAND")
   case "$_S5_V" in
     inert | doubt | unparseable) ;;  # a scan that finished and found no read: allowed, as in 0.8.0
@@ -3334,7 +3391,7 @@ FIX: use environment variables read by your server-side code; for inventory, lis
 fi
 
 # 6. Risk Area #2 — curl/wget upload-from-secrets (exfiltration)
-if echo "$COMMAND" | grep -qiE '(curl|wget)\s+.*(--data-binary\s+@|--post-file=|--upload-file\s+|-T\s+|-d\s+@|-F\s+\S*=@).*secrets/'; then
+if (( _SEC )) && echo "$COMMAND" | grep -qiE '(curl|wget)\s+.*(--data-binary\s+@|--post-file=|--upload-file\s+|-T\s+|-d\s+@|-F\s+\S*=@).*secrets/'; then
   log_violation secrets "secrets/ remote exfiltration blocked"
   emit_deny "curl/wget upload from secrets/ blocked (Risk Area #2: secrets).
 WHY: uploading a secret file over the network is credential exfiltration.
@@ -3343,7 +3400,7 @@ FIX: never send secret files anywhere; pass short-lived tokens via environment v
 fi
 
 # 7. Risk Area #2 — xargs indirection (find ... | xargs cat etc.)
-if echo "$COMMAND" | grep -qiE 'secrets/.*\|.*xargs|xargs\s+.*\bsecrets/'; then
+if (( _SEC )) && echo "$COMMAND" | grep -qiE 'secrets/.*\|.*xargs|xargs\s+.*\bsecrets/'; then
   log_violation secrets "secrets/ xargs indirection blocked"
   emit_deny "secrets/ xargs indirection blocked (Risk Area #2: secrets).
 WHY: piping secret paths through xargs is equivalent to reading them directly (same as find -exec).
@@ -3352,7 +3409,7 @@ FIX: for inventory, list key NAMES only via awk -F= on the env file."
 fi
 
 # 8. Risk Area #2 — stdin redirect from secrets/
-if echo "$COMMAND" | grep -qiE '<>?\s*[^>]*secrets/'; then
+if (( _SEC )) && echo "$COMMAND" | grep -qiE '<>?\s*[^>]*secrets/'; then
   log_violation secrets "stdin redirect from secrets/ blocked"
   emit_deny "stdin redirect from secrets/ blocked (Risk Area #2: secrets).
 WHY: redirecting a secret file into a command reads its plaintext into the session.
@@ -3361,7 +3418,7 @@ FIX: for inventory, use awk -F= on env files (key names only)."
 fi
 
 # 9. Risk Area #2 — find ... -exec on secrets/
-if echo "$COMMAND" | grep -qiE 'find\s+.*secrets/.*-exec'; then
+if (( _SEC )) && echo "$COMMAND" | grep -qiE 'find\s+.*secrets/.*-exec'; then
   log_violation secrets "find secrets/ -exec blocked"
   emit_deny "find secrets/ -exec blocked (Risk Area #2: secrets).
 WHY: -exec runs an arbitrary reader over every secret file found.
@@ -3370,7 +3427,7 @@ FIX: for inventory, use awk -F= on env files (key names only)."
 fi
 
 # 10. Risk Area #2 — source / .  .env  files (plaintext token echo risk)
-if echo "$COMMAND" | grep -qiE '(^|[;&|`(]|\bset\s+-a\s*&&)\s*(\.\s|source\s).*(secrets/|/\.env(\.|$|\s)|\.env\b)'; then
+if (( _SEC )) && echo "$COMMAND" | grep -qiE '(^|[;&|`(]|\bset\s+-a\s*&&)\s*(\.\s|source\s).*(secrets/|/\.env(\.|$|\s)|\.env\b)'; then
   log_violation secrets "source secrets/.env blocked — plaintext token exposure risk"
   emit_deny "source secrets/.env blocked (Risk Area #2: secrets).
 WHY: sourcing an env file can echo tokens in plaintext into the session environment and transcript.
@@ -3379,7 +3436,7 @@ FIX: let server-side code read env vars at runtime; for inventory, use awk -F= o
 fi
 
 # 11. Risk Area #2 — Python/Node inline secret read (Bash matcher boundary)
-if echo "$COMMAND" | grep -qiE '(python|python3|node)\s+(-c|-e)\s+["'"'"'].*(secrets/|/\.env|\.env\b)'; then
+if (( _SEC )) && echo "$COMMAND" | grep -qiE '(python|python3|node)\s+(-c|-e)\s+["'"'"'].*(secrets/|/\.env|\.env\b)'; then
   log_violation secrets "Python/Node inline secret read blocked"
   emit_deny "Python/Node -c/-e reading secrets/.env blocked (Risk Area #2: secrets).
 WHY: an inline one-liner bypasses the file-read guards and prints plaintext credentials.
@@ -3397,9 +3454,14 @@ fi
 # this script; the project root (where .agent/hook-config.yml lives) is resolved
 # the same way log_violation resolves it. _GUARD_DIR is the guard's real directory (symlinks
 # resolved at the top), so a symlinked launch still finds hook_config.py.
-_HOOK_DIR="$(CDPATH='' cd -- "$_GUARD_DIR" && pwd 2>/dev/null)"
 _PROJ_ROOT="${AGENT_PROJECT_DIR:-${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel 2>/dev/null)}}"
-if [[ -n "$_PROJ_ROOT" && -n "$_HOOK_DIR" ]]; then
+# hook_config.py reads .agent/hook-config.yml and .json under the root and nothing else, and only when
+# os.path.isfile says so ([[ -f ]] is the same test): a project with neither starts no python here.
+_HOOK_DIR=""
+if [[ -n "$_PROJ_ROOT" ]] && [[ -f "$_PROJ_ROOT/.agent/hook-config.yml" || -f "$_PROJ_ROOT/.agent/hook-config.json" ]]; then
+  _HOOK_DIR="$(CDPATH='' cd -- "$_GUARD_DIR" && pwd 2>/dev/null)"
+fi
+if [[ -n "$_HOOK_DIR" ]]; then
   # Secrets-path alternation ONLY (guard 11b): no config regex runs in this call, so the secrets
   # verdict below is settled before any T-4 risk-pattern evaluation (guard 15, last) can run
   # slowly or fail. Line 2, when present, says a data/deploy/payment extension is declared.
@@ -3487,7 +3549,7 @@ fi
 
 # 12. Project-customizable risk area — `data/artifacts/ git add` (optional default).
 # Override by editing this rule or adding to hook-config.yml: risk_areas.
-if echo "$COMMAND" | grep -qE 'git\s+add\s+.*data/artifacts/'; then
+if has "$COMMAND" data/artifacts/ && echo "$COMMAND" | grep -qE 'git\s+add\s+.*data/artifacts/'; then
   log_violation project-policy "data/artifacts/ git add blocked"
   emit_deny "data/artifacts/ git add blocked (project policy).
 WHY: large binary artifacts bloat git history permanently and never diff meaningfully.
@@ -3511,10 +3573,14 @@ fi
 #     lowercase short cluster only, so a --long flag (`--amend`), a `-C<value>`
 #     reuse arg, or an n-free cluster (`-am`) never false-positives;
 #   - `core.hooksPath=` inline config, which disables hooks with no --no-verify.
-_CMD_NG=$(printf '%s' "$COMMAND" | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
-if echo "$_CMD_NG" | grep -qE 'git\s+([^ ;|&`]+\s+)*commit\b[^|;&]*(--no-verify|(\s|^)-[a-z]*n[a-z]*(\s|$))' \
+# (gate: removing a quoted piece can join the letters around it, so g or gi before a quote counts as git)
+_CMD_NG=""
+if has "$COMMAND" git "g'" 'g"' "gi'" 'gi"'; then
+  _CMD_NG=$(printf '%s' "$COMMAND" | sed -E "s/'[^']*'//g; s/\"[^\"]*\"//g")
+fi
+if has "$_CMD_NG" commit push core.hooksPath= && { echo "$_CMD_NG" | grep -qE 'git\s+([^ ;|&`]+\s+)*commit\b[^|;&]*(--no-verify|(\s|^)-[a-z]*n[a-z]*(\s|$))' \
    || echo "$_CMD_NG" | grep -qE 'git\s+([^ ;|&`]+\s+)*push\b[^|;&]*--no-verify' \
-   || echo "$_CMD_NG" | grep -qE 'git\s+[^;|&]*\bcore\.hooksPath='; then
+   || echo "$_CMD_NG" | grep -qE 'git\s+[^;|&]*\bcore\.hooksPath='; }; then
   log_violation verify-bypass "git --no-verify skips the commit/push gate" "ask"
   emit_ask "git --no-verify (or -n / -nm / core.hooksPath=) skips the repo's own pre-commit/pre-push gate.
 WHY: verify-bypass guard — those hooks run gitleaks + sanitize; bypassing them is exactly how an unscanned secret or prior-project taint slips in.
@@ -3532,7 +3598,8 @@ fi
 # branch requires the config to be the redirect target. tsconfig/pyproject are
 # intentionally out of scope (too broad, edited routinely) to avoid false positives.
 _LINT_CFG='(\.eslintrc[a-zA-Z.]*|eslint\.config\.[a-zA-Z]+|\.prettierrc[a-zA-Z.]*|prettier\.config\.[a-zA-Z]+|\.?ruff\.toml|\.flake8|biome\.jsonc?|\.golangci\.ya?ml|\.pre-commit-config\.ya?ml|gitleaks\.toml)'
-if echo "$COMMAND" | grep -qE "(sed\s+-i[^;|&]*|>>?\s*|\brm\s+[^;|&]*|\bmv\s+[^;|&]*|\btee\s+[^;|&]*|\btruncate\s+[^;|&]*)$_LINT_CFG"; then
+if has "$COMMAND" eslint prettier ruff.toml .flake8 biome.json .golangci. .pre-commit-config. gitleaks.toml \
+   && echo "$COMMAND" | grep -qE "(sed\s+-i[^;|&]*|>>?\s*|\brm\s+[^;|&]*|\bmv\s+[^;|&]*|\btee\s+[^;|&]*|\btruncate\s+[^;|&]*)$_LINT_CFG"; then
   log_violation lint-tamper "linter/gate config modified via shell" "ask"
   emit_ask "This modifies a linter/formatter/gate config file.
 WHY: gate-tamper guard — disabling a check to make code pass hides the defect instead of fixing it.
