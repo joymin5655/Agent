@@ -13,7 +13,37 @@ If both files exist, their lists are concatenated. The plugin core carries no
 hard dependency on PyYAML; the `.yml` form is skipped if PyYAML is absent. One
 exception: if that `.yml` declares `risk_areas`, the Bash guard fails closed and
 denies read/copy/upload commands, plus any command containing one of those verbs as a
-substring (e.g. `git add .`), until PyYAML is installed (P1-9).
+substring (e.g. `git add .`), until PyYAML is installed (P1-9). The same happens when
+PyYAML is there but the `.yml` does not parse (a syntax error, or no mapping at the top):
+the message says so, and the file has to be corrected with the file editing tools. (An
+entry that starts with `*` needs quotes in YAML.) A missing or empty file, or a broken one
+that does not mention `risk_areas`, closes nothing.
+
+## Secret paths — `risk_areas.secrets.paths`
+
+Each entry is a path the Bash guard (11b) denies read, copy, archive and upload commands for:
+
+```yaml
+risk_areas:
+  secrets:
+    paths: ['vault/**', '.env.production', '**/*.pem', '*.key']
+```
+
+- An entry that starts with literal text is cut at its first `*` or `?`, and the rest is searched
+  for anywhere in the command (`vault/**` is `vault/`).
+- An entry that starts with a wildcard (`**/*.pem`, `*.key`, `**/private/**`, `./*.p12`) is
+  matched as a glob: `*` and `?` stay inside one path component, `**` crosses them, the match
+  starts at a path component (`**/id_rsa` is not `valid_rsa`, `**/private/**` is not
+  `myprivate/x`), and the file name has to end where the glob ends (`*.key` is not `a.keyboard`).
+  As in the shell, `*.key` needs a name before the dot; a quoted one counts (`"$name".key`). It is
+  matched on text, so with `*.key` declared a field such as `jq .api.key` or `jq '.[].key'` reads
+  like a file name and is denied too: prefer a narrower glob (`certs/*.key`) where that matters.
+- An entry with no literal piece of two characters (`*`, `**`, `**/*`, `*.*`) would match almost
+  every command. It blocks nothing, and the guard says so on stderr with one line
+  (`hook_config: ignored risk_areas.secrets.paths ...`); a wildcard-first entry with any other
+  special character (`**/*.{pem,key}`) is ignored and reported the same way, so list each suffix.
+- Only the Bash guard reads the wildcard-first entries. tdd-guard, `council-threshold.sh` and the
+  writing-critique source gatherer use the entries that start with literal text.
 
 ## tdd-guard whitelist extension
 
@@ -64,7 +94,9 @@ fixed decisions (DROP/TRUNCATE TABLE stays `ask`, `data/artifacts/` add stays `d
   quotes and inside an UNQUOTED heredoc body (a quoted `<<'EOF'` body is data). `$((...))` is
   arithmetic, not a command, but a `$(...)` nested inside it still counts. Relative paths are resolved against the
   event's `cwd` (default: the hook's), `..` is normalised, and paths outside the project are
-  ignored. It runs last, so a built-in deny/ask always wins. A project that declared an area
+  ignored. It runs last: a built-in deny always wins, and a declared `deny` wins over a built-in
+  ask (asks wait until every deny rule has run, and are shown together). A project that declared an
+  area
   evaluates EVERY Bash command (one extra python start, ~30 ms; there is deliberately no verb
   pre-filter, which could not be a safe superset of the tokenizer: `to\uch`, `git -c 'x=;' add`);
   a project that declared none never starts python for this. The command goes to python in an env
@@ -93,7 +125,8 @@ fixed decisions (DROP/TRUNCATE TABLE stays `ask`, `data/artifacts/` add stays `d
   just an extra prompt. Prefer `ask` unless the area is truly never edited by automation.
 - **PyYAML missing.** The `.yml` is skipped with ONE stderr line, `hook_config: PyYAML not installed
   ...`, and the built-ins apply — no new refusal. `.json` still works. (`risk_areas.secrets.paths`
-  keeps its P1-9 fail-closed behaviour.)
+  keeps its P1-9 fail-closed behaviour.) A `.yml` that does not parse is treated the same way, with
+  `hook_config: hook-config.yml does not parse ...`.
 - **Bad entries and the deadline.** A regex that is invalid, over 200 chars, nested-quantified
   (`(a+)+`, or a character class followed by `+`/`*`) or that matches the empty string is ignored
   with `hook_config: ignored ...`; siblings still apply. At most 20 patterns per area and 20
@@ -318,7 +351,8 @@ The loader **never raises**. Any problem — missing file, unreadable file,
 invalid YAML/JSON, wrong top-level shape, non-list values, non-string entries,
 or malformed `[regex, label]` pairs — causes that bad input to be silently
 dropped, degrading to empty extensions. A broken config therefore reduces the
-hook to its built-in behavior; it can never crash the hook. The number of
+content scan to its built-in behavior; it can never crash the hook. (A broken `.yml`
+that declares `risk_areas` closes the Bash guard instead: see the top of this page.) The number of
 accepted config patterns, exempts, and key names is each capped (100) to bound
 scan cost.
 

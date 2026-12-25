@@ -231,6 +231,20 @@ else
   echo "  FAIL [pyyaml-absent-warning-not-on-stdout] :: $STDOUT_I"
   FAIL=$((FAIL + 1))
 fi
+# a module called yaml that is not PyYAML (say, a stray yaml/ directory) is an absent PyYAML too
+mkdir "$FAKE_YAML_DIR/stray"
+: > "$FAKE_YAML_DIR/stray/yaml.py"
+STDERR_I=$(PYTHONPATH="$FAKE_YAML_DIR/stray:$REPO_ROOT/core/hooks" python3 -c "
+import hook_config
+hook_config.load_extensions('$PROJECT_DIR')
+" 2>&1 1>/dev/null)
+if [[ "$STDERR_I" == "$WARN_MSG" ]]; then
+  echo "  ok   [stray-yaml-module-warns]"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL [stray-yaml-module-warns] :: $STDERR_I"
+  FAIL=$((FAIL + 1))
+fi
 rm -f "$CONFIG_YML"
 
 echo "=== (j) PyYAML present -> no warning ==="

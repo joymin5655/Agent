@@ -344,6 +344,20 @@ class CaptureTests(unittest.TestCase):
                 with self.subTest(text=form):
                     self.assertEqual(cap.mask_text(form), want)
 
+    def test_an_address_parameter_ends_at_the_next_one(self) -> None:
+        value, red = "abcd" + "1234", "[REDACTED:credential]"
+        for text, expected in (
+            (f"GET https://h/cb?token={value}&state=xyz#top", f"GET https://h/cb?token={red}&state=xyz#top"),
+            (f"curl 'https://h/?a=1&password={value}#top'", f"curl 'https://h/?a=1&password={red}#top'"),
+            (f"https://h/?token={value}&secret={value}&n=2", f"https://h/?token={red}&secret={red}&n=2"),
+            (f'https://h/?token=&password="ab {value}"', f'https://h/?token={red}"{red}"'),
+            # outside an address the value runs on
+            (f"token={value}&state=xyz", f"token={red}"),
+        ):
+            for form, want in ((text, expected), (json.dumps({"command": text}), json.dumps({"command": expected}))):
+                with self.subTest(text=form):
+                    self.assertEqual(cap.mask_text(form), want)
+
     def test_one_word_quoted_values_may_start_with_punctuation(self) -> None:
         red = "[REDACTED:credential]"
         for lead in ")+:.":

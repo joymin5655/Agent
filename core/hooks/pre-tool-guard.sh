@@ -79,6 +79,19 @@ emit_deny() { hook_emit_decision deny "$1"; }
 
 emit_ask() { hook_emit_decision ask "$1"; }
 
+# hold_ask <guard> <log reason> <message>: an ask waits for the end of the file, because a deny rule
+# further down must win over it (approving the ask would run the command the deny is there to stop).
+# Every held ask is logged and shown there, each with its own reason.
+_ASK_GUARDS=()
+_ASK_LOGS=()
+_ASK_BODY=""
+hold_ask() {
+  _ASK_GUARDS+=("$1")
+  _ASK_LOGS+=("$2")
+  if [[ -n "$_ASK_BODY" ]]; then _ASK_BODY+=$'\n\n'; fi
+  _ASK_BODY+="$3"
+}
+
 # Append to .agent/logs/security-violations.jsonl (silent-fail).
 log_violation() {
   local guard="$1" reason="$2" decision="${3:-deny}"
@@ -557,8 +570,8 @@ fi
 # those roots. Ported from the local destructive-guard / env-dump-guard. git clean / discard decisions
 # probe `git status` (memoised, capped, 4 s each, 10 s total) and ask when the work tree state cannot be
 # established (a cd, GIT_DIR, --git-dir, repeated -C or an earlier non-read-only command in the chain).
-# A deny is emitted here; an ask is held to the end of the file so any later deny (4a/4b, secrets, risk
-# areas) still wins. NO answer from the scan (crash, kill, alarm, garbled output) is a deny, like stage 2.
+# A deny is emitted here; an ask is held (hold_ask). NO answer from the scan (crash, kill, alarm,
+# garbled output) is a deny, like stage 2.
 # A command the Lexer cannot parse, or a shell fed by a pipe, is denied only when a dangerous word is
 # present (coarse text match). Not covered: $( ) values built at run time, python -c one-liners, scripts
 # written and run later.
@@ -3063,7 +3076,6 @@ g3_main()
 PY
   return 0
 }
-_DG_ASK=""
 # cheap pre-filter on the quote-stripped text: only commands that name a judged verb pay for the scan
 _DG_RE='(^|[^[:alnum:]_.-])(git|rm|find|rsync|env|printenv|export|declare|typeset|set|ps|eval|sh|bash|zsh|dash|ksh|ash|command|builtin)([^[:alnum:]_-]|$)|/proc/[^/ ]+/environ'
 # (a text without a quote, a backslash or a newline is its own stripped form)
@@ -3098,7 +3110,7 @@ if _dg_named "$_DG_FLAT" || { [[ "$_DG_JOIN" != "$_DG_FLAT" ]] && _dg_named "$_D
         emit_deny "$_DG_BODY"
         exit 0
       fi
-      _DG_ASK=1
+      hold_ask "$_DG_GUARD" "$_DG_LOG" "$_DG_BODY"
       ;;
     *)
       log_violation destructive "danger scan gave no usable answer"
@@ -3216,11 +3228,9 @@ fi
 
 # 4. Risk Area #1 — production data (DROP/TRUNCATE TABLE) — ASK (user confirms)
 if hasi "$SCAN_CMD" table && echo "$SCAN_CMD" | grep -qiE '(DROP\s+TABLE|TRUNCATE\s+TABLE)'; then
-  log_violation production-data "DROP/TRUNCATE TABLE requires user confirmation" "ask"
-  emit_ask "DROP/TRUNCATE TABLE — user confirmation required (Risk Area #1: production-data).
+  hold_ask production-data "DROP/TRUNCATE TABLE requires user confirmation" "DROP/TRUNCATE TABLE — user confirmation required (Risk Area #1: production-data).
 WHY: a dropped or truncated table is unrecoverable without a verified backup.
 FIX: proceed only if intended; otherwise run it as a reviewed migration with a backup in place."
-  exit 0
 fi
 
 # 5. Risk Area #2 — secrets — DENY (no bypass).
@@ -3448,8 +3458,9 @@ fi
 # risk_areas.secrets.paths (P1-8: this field is now ENFORCED at runtime, closing
 # the previously-aspirational config). Additive — the built-in secrets/ guards
 # above always run first and are never weakened. The loader returns only safe
-# literal path tokens (no regex/shell metacharacters), so the alternation built
-# from them cannot inject a pattern. Covers the read/copy/archive/encrypt family
+# literal path tokens (no regex/shell metacharacters) and regexes it built itself from globs of
+# the same characters plus * and ?, so the alternation built from them cannot inject a pattern of
+# the config. Covers the read/copy/archive/encrypt family
 # plus curl/wget exfiltration for each declared path. hook_config.py sits next to
 # this script; the project root (where .agent/hook-config.yml lives) is resolved
 # the same way log_violation resolves it. _GUARD_DIR is the guard's real directory (symlinks
@@ -3464,7 +3475,10 @@ fi
 if [[ -n "$_HOOK_DIR" ]]; then
   # Secrets-path alternation ONLY (guard 11b): no config regex runs in this call, so the secrets
   # verdict below is settled before any T-4 risk-pattern evaluation (guard 15, last) can run
-  # slowly or fail. Line 2, when present, says a data/deploy/payment extension is declared.
+  # slowly or fail. Lines: three EREs that lead to a declared path - from a reader, inside the operand
+  # of a redirect, and in front of a later pipe (all empty when nothing is declared); RISKCFG when a
+  # data/deploy/payment extension is declared, else an empty line; then `WARN<TAB>text` lines for
+  # stderr. The warnings carry config text, so they come last: nothing after them can be lost.
   _PY_OUT=$(_HD="$_HOOK_DIR" _PR="$_PROJ_ROOT" python3 - <<'PY' 2>/dev/null || true
 import os, sys
 # `python3 -` puts the working directory first on sys.path; drop it so a stray
@@ -3475,69 +3489,109 @@ except OSError:  # deleted working directory
     _cwd = ""
 sys.path[:] = [p for p in sys.path if p not in ("", ".", _cwd)]
 sys.path.insert(0, os.environ.get("_HD", ""))
-unparseable = False
+problem = ""
 toks = []
+globs = []
+warnings = []
 hook_config = None
 try:
     import hook_config
-    unparseable = hook_config.risk_areas_unparseable(os.environ.get("_PR", ""))
-    if not unparseable:
+    problem = hook_config.risk_areas_problem(os.environ.get("_PR", ""))
+    if not problem:
         toks = hook_config.load_risk_area_secret_paths(os.environ.get("_PR", ""))
+        globs = hook_config.load_risk_area_secret_globs(os.environ.get("_PR", ""), warnings)
 except Exception:
-    toks = []
-if unparseable:
+    pass
+if problem:
     # '!' can never appear in a safe token, so this sentinel is unambiguous.
-    print("!UNPARSEABLE")
+    print("!UNPARSEABLE " + problem + "\n\n")
 else:
     # tokens are already a safe literal set (^[A-Za-z0-9._/\-]+$); escape the regex
     # dot so a config '.env.prod' matches literally, then join into an ERE group.
-    print("|".join(t.replace(".", "[.]") for t in toks))
+    literal = "|".join(t.replace(".", "[.]") for t in toks)
+    # closed: the name must end here (x.key, not x.keyboard). That takes one more character, which
+    # must not be the pipe the xargs clause looks for.
+    glob = "|".join(body + "([^A-Za-z0-9._-]|$)" if closed else body for body, closed in globs)
+    glob_piped = "|".join(body + ("([^A-Za-z0-9._|-].*)?" if closed else ".*") for body, closed in globs)
+
+    def reach(run, edge):
+        # A literal is found anywhere; a glob starts right here or behind a character that ends a name.
+        forms = [run + "(" + literal + ")"] if literal else []
+        if glob:
+            forms.append("(" + run + edge + ")?(" + glob + ")")
+        return "(" + "|".join(forms) + ")" if forms else ""
+
+    print(reach(".*", "[^A-Za-z0-9._-]"))
+    print(reach("[^ ;|&<>]*", "[^A-Za-z0-9._ ;|&<>-]"))
+    print("|".join((["(" + literal + ").*"] if literal else [])
+                   + (["(^|[^A-Za-z0-9._-])(" + glob_piped + ")"] if glob else [])))
+declared = False
 try:
-    if hook_config.risk_config_declared(os.environ.get("_PR", "")):
-        print("RISKCFG")
+    declared = hook_config.risk_config_declared(os.environ.get("_PR", ""))
 except Exception:
     pass
+print("RISKCFG" if declared else "")
+sys.stdout.reconfigure(errors="backslashreplace")  # a glob may hold what the locale cannot print
+for w in warnings:
+    print("WARN\t" + w)
 PY
 )
-  _EXTRA_SECRET_ALT=${_PY_OUT%%$'\n'*}
-  _RISK_DECLARED=0
-  [[ "$_PY_OUT" == *$'\nRISKCFG' ]] && _RISK_DECLARED=1
+  _EXTRA_SECRET_AT="" _EXTRA_SECRET_OPERAND="" _EXTRA_SECRET_PIPED="" _hc_risk="" _RISK_DECLARED=0
+  {
+    IFS= read -r _EXTRA_SECRET_AT
+    IFS= read -r _EXTRA_SECRET_OPERAND
+    IFS= read -r _EXTRA_SECRET_PIPED
+    IFS= read -r _hc_risk
+    while IFS=$'\t' read -r _hc_kind _hc_text; do
+      if [[ "$_hc_kind" == WARN ]]; then echo "hook_config: $_hc_text" >&2; fi
+    done
+  } <<< "$_PY_OUT"
+  if [[ "$_hc_risk" == RISKCFG ]]; then _RISK_DECLARED=1; fi
   _SECRET_READ_VERBS='cat|tac|nl|head|tail|less|more|awk|sed|grep|egrep|fgrep|rg|ag|bat|hexdump|xxd|od|strings|dd|fold|rev|tee|cp|mv|ln|md5sum|shasum|sha256sum|sha512sum|diff|cmp|gunzip|bunzip2|bzip2|bzcat|xz|xzcat|unxz|lzma|lz4cat|tar|unzip|7z|zip|gpg|openssl|age|rsync|scp|curl|wget|source|\.|'"$_SECRET_MORE_READERS"
-  # P1-9: risk_areas declared but PyYAML absent -> the declared paths are unknown,
-  # so deny anything the token match below could deny for SOME path: the same
+  # P1-9: risk_areas declared but PyYAML absent, or the yml does not parse -> the declared paths are
+  # unknown, so deny anything the token match below could deny for SOME path: the same
   # unanchored verb match minus the path clause. That keeps fail-closed a strict
   # superset of the token path (incl. JSON-declared paths) and over-blocks
-  # deliberately until PyYAML is installed.
+  # deliberately until PyYAML is installed or the file is fixed.
   # Inline code and a here-string may span lines (python3 -c "<newline>open('p')<newline>"): look at
   # a copy with backslash-newline joined and newlines turned into blanks. Only the two interpreter
   # clauses use it; every other clause keeps its line-by-line match.
   _CMD_FLAT=$(hook_flatten_lines "$COMMAND")
-  if [[ "$_EXTRA_SECRET_ALT" == "!UNPARSEABLE" ]]; then
+  if [[ "$_EXTRA_SECRET_AT" == "!UNPARSEABLE "* ]]; then
     if echo "$COMMAND" | grep -qiE "($_SECRET_READ_VERBS)\s+" \
        || echo "$COMMAND" | grep -qiE "$_SECRET_CMD_START" \
        || echo "$_CMD_FLAT" | grep -qiE "$_SECRET_INLINE_CODE" \
        || echo "$_CMD_FLAT" | grep -qiE "$_SECRET_HERESTRING" \
        || echo "$COMMAND" | grep -qiE "\|.*xargs" \
        || echo "$COMMAND" | grep -qiE "(^|[^<])<>?\s*[\"']?[^ ;|&<>(]"; then
-      log_violation secrets "risk_areas declared but unparseable (PyYAML missing)"
+      if [[ "$_EXTRA_SECRET_AT" == *" yaml" ]]; then
+        _HC_LOG="YAML does not parse"
+        _HC_WHY="the file does not parse as a YAML mapping"
+        _HC_FIX="correct the YAML of .agent/hook-config.yml with the file editing tools (the usual causes: a tab in the indentation, an unclosed quote or bracket, an entry that starts with * and has no quotes), then retry."
+      else
+        _HC_LOG="PyYAML missing"
+        _HC_WHY="PyYAML is not installed"
+        _HC_FIX="install PyYAML (bash setup.sh --bootstrap asks first; or python3 -m pip install --user pyyaml), then retry."
+      fi
+      log_violation secrets "risk_areas declared but unparseable ($_HC_LOG)"
       emit_deny "Read/copy/upload command blocked: project secret paths cannot be checked (Risk Area #2: secrets).
-WHY: .agent/hook-config.yml declares risk_areas, but PyYAML is not installed, so the declared secret paths are unknown and the guard fails closed.
-FIX: install PyYAML (bash setup.sh --bootstrap asks first; or python3 -m pip install --user pyyaml), then retry."
+WHY: .agent/hook-config.yml declares risk_areas, but $_HC_WHY, so the declared secret paths are unknown and the guard fails closed.
+FIX: $_HC_FIX"
       exit 0
     fi
-    _EXTRA_SECRET_ALT=""
+    _EXTRA_SECRET_AT=""
   fi
-  if [[ -n "$_EXTRA_SECRET_ALT" ]]; then
+  if [[ -n "$_EXTRA_SECRET_AT" ]]; then
     # P1-12: besides a reader verb followed by blank + path, a declared path is read through a
     # redirect (cat<p, `< p cat`, $(<p): no blank after any verb) and through inline interpreter
     # code (python3 -c "open('p')"), as guards 8 and 11 already catch for the built-in path.
     # The redirect operand is a word that holds the token, so `wc -c < README.md` stays allowed.
-    if echo "$COMMAND" | grep -qiE "($_SECRET_READ_VERBS)\s+.*($_EXTRA_SECRET_ALT)" \
-       || echo "$COMMAND" | grep -qiE "${_SECRET_CMD_START}.*($_EXTRA_SECRET_ALT)" \
-       || echo "$COMMAND" | grep -qiE "(^|[^<])<>?\s*[\"']?[^ ;|&<>]*($_EXTRA_SECRET_ALT)" \
-       || echo "$_CMD_FLAT" | grep -qiE "${_SECRET_INLINE_CODE}.*($_EXTRA_SECRET_ALT)" \
-       || echo "$_CMD_FLAT" | grep -qiE "${_SECRET_HERESTRING}.*($_EXTRA_SECRET_ALT)" \
-       || echo "$COMMAND" | grep -qiE "($_EXTRA_SECRET_ALT).*\|.*xargs"; then
+    if echo "$COMMAND" | grep -qiE "($_SECRET_READ_VERBS)\s+$_EXTRA_SECRET_AT" \
+       || echo "$COMMAND" | grep -qiE "$_SECRET_CMD_START$_EXTRA_SECRET_AT" \
+       || echo "$COMMAND" | grep -qiE "(^|[^<])<>?\s*[\"']?$_EXTRA_SECRET_OPERAND" \
+       || echo "$_CMD_FLAT" | grep -qiE "$_SECRET_INLINE_CODE$_EXTRA_SECRET_AT" \
+       || echo "$_CMD_FLAT" | grep -qiE "$_SECRET_HERESTRING$_EXTRA_SECRET_AT" \
+       || echo "$COMMAND" | grep -qiE "($_EXTRA_SECRET_PIPED)\|.*xargs"; then
       log_violation secrets "project secrets path access blocked"
       emit_deny "Access to a project-declared secret path blocked (Risk Area #2: secrets).
 WHY: hook-config.yml risk_areas.secrets.paths marks this path as secret; reading/copying/uploading it exposes credentials.
@@ -3581,11 +3635,9 @@ fi
 if has "$_CMD_NG" commit push core.hooksPath= && { echo "$_CMD_NG" | grep -qE 'git\s+([^ ;|&`]+\s+)*commit\b[^|;&]*(--no-verify|(\s|^)-[a-z]*n[a-z]*(\s|$))' \
    || echo "$_CMD_NG" | grep -qE 'git\s+([^ ;|&`]+\s+)*push\b[^|;&]*--no-verify' \
    || echo "$_CMD_NG" | grep -qE 'git\s+[^;|&]*\bcore\.hooksPath='; }; then
-  log_violation verify-bypass "git --no-verify skips the commit/push gate" "ask"
-  emit_ask "git --no-verify (or -n / -nm / core.hooksPath=) skips the repo's own pre-commit/pre-push gate.
+  hold_ask verify-bypass "git --no-verify skips the commit/push gate" "git --no-verify (or -n / -nm / core.hooksPath=) skips the repo's own pre-commit/pre-push gate.
 WHY: verify-bypass guard — those hooks run gitleaks + sanitize; bypassing them is exactly how an unscanned secret or prior-project taint slips in.
 FIX: commit through the normal path and fix the failing hook; confirm only if you truly intend to skip secret/taint scanning."
-  exit 0
 fi
 
 # 14. Linter/gate config tampering via Bash — disabling a check to make code
@@ -3600,20 +3652,18 @@ fi
 _LINT_CFG='(\.eslintrc[a-zA-Z.]*|eslint\.config\.[a-zA-Z]+|\.prettierrc[a-zA-Z.]*|prettier\.config\.[a-zA-Z]+|\.?ruff\.toml|\.flake8|biome\.jsonc?|\.golangci\.ya?ml|\.pre-commit-config\.ya?ml|gitleaks\.toml)'
 if has "$COMMAND" eslint prettier ruff.toml .flake8 biome.json .golangci. .pre-commit-config. gitleaks.toml \
    && echo "$COMMAND" | grep -qE "(sed\s+-i[^;|&]*|>>?\s*|\brm\s+[^;|&]*|\bmv\s+[^;|&]*|\btee\s+[^;|&]*|\btruncate\s+[^;|&]*)$_LINT_CFG"; then
-  log_violation lint-tamper "linter/gate config modified via shell" "ask"
-  emit_ask "This modifies a linter/formatter/gate config file.
+  hold_ask lint-tamper "linter/gate config modified via shell" "This modifies a linter/formatter/gate config file.
 WHY: gate-tamper guard — disabling a check to make code pass hides the defect instead of fixing it.
 FIX: fix the flagged code itself; edit the config only when the rule change is the actual, reviewed intent. (Reading configs never asks.)"
-  exit 0
 fi
 
 # 15. Project-declared risk-area paths (T-4) - hook-config.yml/json
 # risk_areas.<data|deploy|payment>.pattern. EXTENSION-ONLY: this runs after every built-in
-# guard above (secrets 11b included), so a built-in deny/ask is always settled first and a slow
-# or broken config can never delay or suppress it; a config pattern can only ADD an `ask` (or an
-# explicit `decision: deny`) for a command that modifies a matching path. hook_config bounds the
-# whole evaluation by one process-wide deadline. Only projects that declare an area pay for this
-# second python start (line 2 of the 11b call).
+# guard above (secrets 11b included), so a built-in deny is always settled first, a built-in ask is
+# already held, and a slow or broken config can suppress neither; a config pattern can only ADD an
+# `ask` (or an explicit `decision: deny`) for a command that modifies a matching path. hook_config
+# bounds the whole evaluation by one process-wide deadline. Only projects that declare an area pay
+# for this second python start (the RISKCFG line of the 11b call).
 _RISK_RECORDS=""
 # No verb pre-filter: any text-level filter must be a superset of what the tokenizer reads
 # (`to\uch`, `s\ed`, `git -c 'x=;' add`, a line continuation all reach a writer), and a global
@@ -3696,21 +3746,25 @@ if [[ -n "${_RISK_RECORDS:-}" ]]; then
     done <<< "$_RISK_RECORDS"
   fi
   if [[ -n "$_RISK_HIT_AREA" ]]; then
-    log_violation project-risk-area "project $_RISK_HIT_AREA path modified: ${_RISK_HIT_PATHS:0:200}" "$_RISK_HIT_DEC"
+    _RISK_LOG="project $_RISK_HIT_AREA path modified: ${_RISK_HIT_PATHS:0:200}"
     _RISK_MSG="Command modifies a project-declared $_RISK_HIT_AREA path (Risk Area: $_RISK_HIT_AREA): ${_RISK_HIT_PATHS:0:200}
 WHY: .agent/hook-config risk_areas ($_RISK_HIT_AREA) marks these paths as high-risk; automation must not change them without a human decision.
 FIX: confirm only if this change is intended; otherwise leave the file to a reviewed change, or narrow the pattern in .agent/hook-config.yml."
-    if [[ "$_RISK_HIT_DEC" == "deny" ]]; then emit_deny "$_RISK_MSG"; else emit_ask "$_RISK_MSG"; fi
-    exit 0
+    if [[ "$_RISK_HIT_DEC" == "deny" ]]; then
+      log_violation project-risk-area "$_RISK_LOG"
+      emit_deny "$_RISK_MSG"
+      exit 0
+    fi
+    hold_ask project-risk-area "$_RISK_LOG" "$_RISK_MSG"
   fi
 fi
 
-# 3a (ask half): held back from guard 3a so that every deny above (secrets, review gates, a project
-# risk area declared deny) wins over it; only the allow path reaches here.
-if [[ -n "$_DG_ASK" ]]; then
-  log_violation "$_DG_GUARD" "$_DG_LOG" "ask"
-  emit_ask "$_DG_BODY"
-  exit 0
+# The held asks: no deny rule matched, so the user decides on all of them at once.
+if [[ -n "$_ASK_BODY" ]]; then
+  for _ask_i in "${!_ASK_GUARDS[@]}"; do
+    log_violation "${_ASK_GUARDS[$_ask_i]}" "${_ASK_LOGS[$_ask_i]}" "ask"
+  done
+  emit_ask "$_ASK_BODY"
 fi
 
 exit 0

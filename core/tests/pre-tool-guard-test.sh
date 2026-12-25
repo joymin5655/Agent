@@ -2408,6 +2408,49 @@ run_case "guard11-python-c-deny"        "python3 -c \"print(1)  # config/${SEC}k
 run_case "guard11-node-e-deny"          "node -e \"console.log(1) // config/${SEC}k\""            deny
 
 echo
+echo "=== an ask never hides a deny that a later guard would give ==="
+run_case "ask-then-secret-drop-deny"    'cat secrets/k; echo "drop table x"'                deny
+run_case "ask-then-secret-truncate-deny" 'psql -c "TRUNCATE TABLE t"; git show HEAD:secrets/k' deny
+run_case "ask-then-source-env-deny"     'source .env && psql -c "DROP TABLE t"'             deny
+run_case "ask-then-artifacts-deny"      'git add data/artifacts/m.bin; psql -c "DROP TABLE t"' deny
+ASK_ROOT="$(mktemp -d)"
+mkdir -p "$ASK_ROOT/.agent"
+cat > "$ASK_ROOT/.agent/hook-config.json" <<'JSON'
+{"risk_areas": {"secrets": {"paths": ["vault/**"]},
+                "payment": {"pattern": "^billing/", "decision": "deny"},
+                "data": {"pattern": "^warehouse/", "decision": "ask"}}}
+JSON
+run_case_project "ask-then-declared-secret-deny" 'cat vault/k; echo "drop table x"' deny "$ASK_ROOT" "$HOOK"
+run_case_project "ask-drop-then-declared-deny"   'psql -c "DROP TABLE t"; rm billing/plan.py' deny "$ASK_ROOT" "$HOOK"
+run_case_project "ask-noverify-then-declared-deny" 'git add billing/plan.py && git commit --no-verify -m x' deny "$ASK_ROOT" "$HOOK"
+run_case_project "ask-lint-then-declared-deny"   'rm .eslintrc.json billing/plan.py' deny "$ASK_ROOT" "$HOOK"
+# asks that no deny overrides are all shown, each with its own reason, and all logged
+if part_mine; then
+  ASK_CMD='psql -c "DROP TABLE t"; rm .eslintrc.json warehouse/x.sql; git commit --no-verify -m x'
+  ASK_SINK="$ASK_ROOT/sink"
+  ASK_OUT=$(CMD="$ASK_CMD" python3 -I -c 'import json,os; print(json.dumps({"tool_name":"Bash","tool_input":{"command":os.environ["CMD"]}}))' \
+    | (cd "$ASK_ROOT" && AGENT_GATE_SINK_DIR="$ASK_SINK" AGENT_PROJECT_DIR="$ASK_ROOT" bash "$HOOK" 2>/dev/null))
+  ASK_GOT=$(printf '%s' "$ASK_OUT" | python3 -I -c '
+import json, sys
+h = json.loads(sys.stdin.read())["hookSpecificOutput"]
+r = h["permissionDecisionReason"]
+print(h["permissionDecision"], *[w in r for w in ("DROP/TRUNCATE TABLE", "git --no-verify", "gate config file", "warehouse/x.sql")])' 2>&1)
+  ASK_LOG=$(python3 -I -c 'import json,sys; print(*[json.loads(l)["guard"] + ":" + json.loads(l)["decision"] for l in open(sys.argv[1])])' \
+    "$ASK_SINK/security-violations.jsonl" 2>&1)
+  if [[ "$ASK_GOT" == "ask True True True True" ]]; then
+    echo "  ok   [ask-reasons-all-kept]"; PASS=$((PASS + 1))
+  else
+    echo "  FAIL [ask-reasons-all-kept] $ASK_GOT"; FAIL=$((FAIL + 1))
+  fi
+  if [[ "$ASK_LOG" == "production-data:ask verify-bypass:ask lint-tamper:ask project-risk-area:ask" ]]; then
+    echo "  ok   [ask-reasons-all-logged]"; PASS=$((PASS + 1))
+  else
+    echo "  FAIL [ask-reasons-all-logged] $ASK_LOG"; FAIL=$((FAIL + 1))
+  fi
+fi
+rm -rf "$ASK_ROOT"
+
+echo
 echo "=== guard 3a: git clean, discard-changes family, env dumps, recursive rm, force-push short forms, find/rsync delete ==="
 echo "--- git clean"
 run_case_in "clean-fdx-deny"            "$GC" 'git clean -fdx'                    deny
