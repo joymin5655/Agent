@@ -81,7 +81,8 @@ trap 'rm -f "$OUT" "$ERR"' EXIT INT TERM
 # watchdog — macOS ships no GNU timeout (same shape as call-worker.sh).
 printf '%s' "$PROBE_PROMPT" | "$CLI" --tier mid > "$OUT" 2> "$ERR" &
 probe_pid=$!
-( sleep "$PROBE_TIMEOUT_S" && kill -KILL "$probe_pid" 2>/dev/null ) &
+# Silenced: its sleep outlives the kill below and would hold a caller's $(...) pipe open.
+( sleep "$PROBE_TIMEOUT_S" && kill -KILL "$probe_pid" 2>/dev/null ) >/dev/null 2>&1 &
 watchdog_pid=$!
 probe_rc=0
 wait "$probe_pid" || probe_rc=$?
