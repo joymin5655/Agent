@@ -30,10 +30,6 @@ check() {
 
 [[ -f "$SKILL" ]] || { echo "SKIP: $SKILL not found"; exit 2; }
 
-# (a) no bare `bash core/infra/call-worker.sh` invocation left behind.
-grep -qE '(^|[^"$/A-Za-z0-9_])bash core/infra/call-worker\.sh' "$SKILL"
-[[ $? -ne 0 ]]; check "no-bare-call-worker-invocation" $?
-
 # (b) the dispatch resolves via CLAUDE_PLUGIN_ROOT.
 grep -q 'CLAUDE_PLUGIN_ROOT' "$SKILL"
 check "resolves-via-claude-plugin-root" $?

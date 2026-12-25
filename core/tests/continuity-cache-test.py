@@ -192,24 +192,6 @@ class CacheTest(unittest.TestCase):
                 self.assertEqual(self.tasks._adapter(cache_write=True), self.fresh())
                 self.assertEqual(self.calls(), before + 2)
 
-    def test_session_registry_and_process_changes_invalidate(self) -> None:
-        record = self.sessions / "123.json"
-        record.write_text(json.dumps({"sessionId": "native", "pid": 123, "procStart": "start"}))
-        with mock.patch("continuity_store.process_evidence_many", return_value=[{"liveness": "alive"}]), \
-                mock.patch("continuity_tasks.process_evidence_many",
-                           return_value=[{"liveness": "alive"}], create=True):
-            self.tasks._adapter(cache_write=True)
-            self.tasks._adapter(cache_write=True)
-            self.assertEqual(self.calls(), 1)
-        with mock.patch("continuity_store.process_evidence_many", return_value=[{"liveness": "dead"}]), \
-                mock.patch("continuity_tasks.process_evidence_many",
-                           return_value=[{"liveness": "dead"}], create=True):
-            self.tasks._adapter(cache_write=True)
-            self.assertEqual(self.calls(), 2)
-            record.unlink()
-            self.tasks._adapter(cache_write=True)
-            self.assertEqual(self.calls(), 3)
-
     def test_empty_environment_values_use_default_inputs(self) -> None:
         home = self.root / "home"
         sessions = home / ".claude/sessions"

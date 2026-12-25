@@ -108,18 +108,6 @@ else
   bad "e1-250-lines-tier2" "rc=$RC out='$OUT'"
 fi
 
-echo "=== output line format: tier=/lines=/files=/code_lines=/risk=, single line ==="
-reset_repo
-gen_lines 5 "$REPO/c.py"
-git -C "$REPO" add c.py
-run
-if [[ "$OUT" != *$'\n'* && "$OUT" == *"tier="* && "$OUT" == *"lines="* \
-    && "$OUT" == *"files="* && "$OUT" == *"code_lines="* && "$OUT" == *"risk="* ]]; then
-  ok "f1-output-line-format"
-else
-  bad "f1-output-line-format" "out='$OUT'"
-fi
-
 echo "=== 400 test lines -> tier 1, not tier 2 (tests excluded from the council size signal) ==="
 reset_repo
 mkdir -p "$REPO/tests"

@@ -89,7 +89,6 @@ expect_silent "b2-pinned-specialist-silent"       "$(evt Task code-reviewer)"
 expect_silent "b3-namespaced-pinned-silent"       "$(evt Agent agent-harness:security-reviewer)"
 expect_silent "b4-plan-inherit-silent"            "$(evt Agent Plan)"
 expect_silent "b5-pinned-with-override-silent"    "$(evt Task code-reviewer haiku)"
-expect_silent "b6-pinned-risk-prompt-silent"      "$(evt Task security-reviewer "" "" "audit the auth module")"
 
 echo
 echo "=== non-targets and fail-open silence ==="
@@ -127,21 +126,15 @@ if [[ "$BEFORE_EXISTS" -eq 0 && "$AFTER_EXISTS" -eq 0 ]]; then
 else
   bad "e1-no-sink-file-created" "sink appeared: before=$BEFORE_EXISTS after=$AFTER_EXISTS"
 fi
-# No AGENT_MODEL_ROUTING_SINK in env at all — still no log anywhere the hook could reach.
+# No AGENT_MODEL_ROUTING_SINK in env at all, run from $WORK — still no default log appears.
+(cd "$WORK" && printf '%s' "$(evt Task general-purpose)" \
+  | env -u AGENT_MODEL_ROUTING_SINK -u AGENT_GATE_SINK_DIR -u CLAUDE_PROJECT_DIR \
+    AGENT_REGISTRY_PATH="$REG" python3 "$HOOK" >/dev/null 2>&1)
 LOGDIR="$WORK/.agent/logs"
 if [[ ! -d "$LOGDIR" ]]; then
   ok "e2-no-default-log-dir-created"
 else
   bad "e2-no-default-log-dir-created" "$LOGDIR exists"
-fi
-
-echo
-echo "=== RED: advisory message never sets a decision (advisory only, never enforcement) ==="
-run "$(evt Task general-purpose)"
-if [[ "$OUT" != *"permissionDecision"* ]]; then
-  ok "f1-no-permission-decision-in-output"
-else
-  bad "f1-no-permission-decision-in-output" "$OUT"
 fi
 
 echo

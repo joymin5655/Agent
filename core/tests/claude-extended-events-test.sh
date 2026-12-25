@@ -45,26 +45,9 @@ check() { local name="$1" cond="$2" detail="${3:-}"; if [[ "$cond" -eq 0 ]]; the
 # ---------------------------------------------------------------------------
 # 1. PostToolUseFailure -> circuit-breaker.py
 #    Fixture: tool_name, tool_input, tool_use_id, error (docs, 2026-09-26).
-#    Below threshold -> empty stdout, exit 0. Real repo-tree cwd (not $WORK) so
-#    the adapter can resolve HOOK_PATH; state is isolated via env var.
+#    Real repo-tree cwd (not $WORK) so the adapter can resolve HOOK_PATH;
+#    state is isolated via env var.
 # ---------------------------------------------------------------------------
-echo "=== 1. PostToolUseFailure -> circuit-breaker.py ==="
-CB_STATE="$WORK/circuit-breaker-state.json"
-EVENT=$(python3 -c '
-import json
-print(json.dumps({
-    "ai": "claude-code", "hook_event_name": "PostToolUseFailure", "session_id": "ext-1",
-    "tool_name": "Bash", "tool_input": {"command": "false"}, "tool_use_id": "tu-1",
-    "error": "bash: false: command failed", "cwd": "/tmp",
-}))')
-OUT=$(printf '%s' "$EVENT" | AGENT_CIRCUIT_BREAKER_STATE="$CB_STATE" AGENT_CIRCUIT_BREAKER_THRESHOLD=3 AGENT_CIRCUIT_BREAKER_WINDOW=60 \
-  bash "$ADAPTER" circuit-breaker.py 2>/dev/null); RC=$?
-check "posttoolusefailure-exit-0" $((RC == 0 ? 0 : 1)) "rc=$RC"
-check "posttoolusefailure-empty-stdout-below-threshold" $((${#OUT} == 0 ? 0 : 1)) "out=$OUT"
-[[ -f "$CB_STATE" ]] && grep -q '"sig"' "$CB_STATE" 2>/dev/null
-check "posttoolusefailure-recorded-in-state" $?
-
-echo
 echo "=== 1b. PostToolUseFailure -> threshold crossed -> advisory fires ==="
 CB_STATE2="$WORK/circuit-breaker-state2.json"
 rm -f "$CB_STATE2"

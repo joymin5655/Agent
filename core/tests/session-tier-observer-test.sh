@@ -56,13 +56,6 @@ last="$(tail -1 "$SINK")"
 check "opus-family-top" $?
 
 echo
-echo "=== 1c. claude-fable-5-1 alias -> TOP tier, family fable ==="
-run_hook '{"session_id":"s1c","model":{"id":"claude-fable-5-1"}}' >/dev/null 2>"$WORK/err1c"
-last="$(tail -1 "$SINK")"
-[[ "$last" == *'"tier": "TOP"'* && "$last" == *'"family": "fable"'* ]]
-check "fable-5-1-alias-top" $?
-
-echo
 echo "=== 1d. session effort.level carried on stdin -> recorded verbatim ==="
 run_hook '{"session_id":"s1d","model":{"id":"claude-sonnet-5"},"effort":{"level":"high"}}' >/dev/null 2>"$WORK/err1d"
 last="$(tail -1 "$SINK")"

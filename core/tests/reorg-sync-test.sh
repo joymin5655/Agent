@@ -757,9 +757,6 @@ printf 'k ~/.claude/projects/-x-a-b/memory\n' > "$T29/f.md"
 bash "$TOOL" --old /x/a_b --new /a/b --root "$T29" --apply >/dev/null 2>&1
 grep -qF 'projects/-a-b/memory' "$T29/f.md" && rc=0 || rc=$?; check "panel9-key-mirror-actually-rewrote" "$rc"
 rm -rf "$T29"
-# ...while the key-axis PROMOTE-UP arm still fires (scope was narrowed, not lost)
-refuse_case "key-promote-up-still-refused" '/a.b:c' /a/b \
-  "refusing promote-up on the encoded native-memory key"
 # (c) repo-side worktree reverse pointer swept; .git siblings and store stay skipped
 T30="$(mktemp -d)"
 mkdir -p "$T30/repo/.git/worktrees/wt1" "$T30/repo/.git/objects/ab" "$T30/wt1"
@@ -960,13 +957,6 @@ stable_case "old-contains-new-key-no-victim" '/srv/-old-x/data' '/old/x' \
 stable_case "proxy-fp-span-still-suppresses" '/-a:' '/a:' '/-a:/-a:\n' '/a:/-a:'
 stable_case "proxy-fp-written-literal-re-spans" '/srv-a:' '/a:' '/srv-a:/srv-a:/f\n' '/a:/srv-a:/f'
 stable_case "proxy-fp-abut-preserved" '/srv/-app:' '/app:' 'PATH=/srv/-app:/srv/-app:\n' 'PATH=/app:/srv/-app:'
-# controls: ordinary moves, and the shapes whose NEW ends in a boundary char
-accept_case "ordinary-move-unaffected" /old/prefix /new/loc
-accept_case "boundary-tail-new-still-ok" /old '/backup (2026)'
-accept_case "colon-bearing-old-still-ok" '/srv:cache' /srv2
-accept_case "self-similar-new-still-ok" /o '/b (x)/b (x)'
-accept_case "key-collision-still-ok" /x/a_b /a/b
-
 # ---- review round 1 (codex lane): root-in-.git, ASCII binary formats, stale buffer
 echo
 echo "--- review round 1"

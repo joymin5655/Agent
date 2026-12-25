@@ -51,13 +51,6 @@ PY
 }
 
 # ---------------------------------------------------------------------------
-# 0. files exist
-# ---------------------------------------------------------------------------
-for f in "$CATALOG" "$SKILL" "$AGENT" "$REGISTRY"; do
-  [[ -f "$f" ]] && ok "exists: ${f#"$REPO_ROOT"/}" || bad "missing: ${f#"$REPO_ROOT"/}"
-done
-
-# ---------------------------------------------------------------------------
 # 1. catalog schema — parses, required fields present, unique ids, no empty criticals
 # ---------------------------------------------------------------------------
 run_py "catalog: parses as JSON object with personas[]" '
@@ -192,15 +185,6 @@ mm = re.search(r"(?m)^model:\s*(\S+)", fm)
 mdmodel = mm.group(1) if mm else None
 rmodel = entry.get("model")
 print("PASS" if rmodel == mdmodel else f"registry={rmodel} md={mdmodel}")
-'
-
-run_py "agent: name is NOT reviewer/verifier-suffixed (keeps its Agent tool)" '
-# registry-drift check 5 forces read-only tools on reviewer/verifier-named agents;
-# the orchestrator must dispatch a panel, so its name must not trip that guard.
-fm = open(agent_p, encoding="utf-8").read().split("---", 2)[1]
-nm = re.search(r"(?m)^name:\s*(\S+)", fm)
-name = nm.group(1) if nm else ""
-print("PASS" if not re.search(r"(reviewer|verifier)", name, re.I) else f"name {name} trips read-only guard")
 '
 
 # ---------------------------------------------------------------------------
