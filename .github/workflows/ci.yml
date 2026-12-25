@@ -176,7 +176,23 @@ jobs:
       # gitleaks is not installed on this runner, so the runner reports it as a loud SKIP
       # (the dedicated secret-scan job enforces it).
       - name: Run this shard of the discovered check set
-        run: bash core/tests/verify-all.sh --shard ${{ matrix.shard }}/4
+        run: |
+          vmstat -n 15 > "$RUNNER_TEMP/vmstat.log" &
+          rc=0
+          bash core/tests/verify-all.sh --shard ${{ matrix.shard }}/4 --jobs 4 || rc=$?
+          echo "--- TEMP measurement: nproc=$(nproc)"; cat "$RUNNER_TEMP/vmstat.log"
+          exit $rc
+      - name: TEMP proof - same cases before and after the split
+        if: matrix.shard == 2 && always()
+        run: |
+          git fetch -q --depth 1 origin main
+          git show FETCH_HEAD:core/tests/pre-tool-guard-test.sh > core/tests/zz-old.sh
+          bash core/tests/zz-old.sh > "$RUNNER_TEMP/old.log" || true
+          TEST_PARTS=4 bash core/tests/pre-tool-guard-test.sh > "$RUNNER_TEMP/new.log" || true
+          rm core/tests/zz-old.sh
+          tail -n 1 "$RUNNER_TEMP/old.log" "$RUNNER_TEMP/new.log"
+          for f in old new; do grep -E '^  (ok|FAIL) ' "$RUNNER_TEMP/$f.log" | sed -E 's/ \([0-9.]+s\)$//' | sed -E 's#/tmp/[^ ]+##g' | sort > "$RUNNER_TEMP/$f.cases"; wc -l < "$RUNNER_TEMP/$f.cases"; done
+          diff "$RUNNER_TEMP/old.cases" "$RUNNER_TEMP/new.cases" && echo "CASES IDENTICAL"
 
   plugin-path-install:
     name: plugin-path install smoke (marketplace/plugin cache → doctor guidance)
