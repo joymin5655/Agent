@@ -581,7 +581,7 @@ run_backend() {
             ${acct_env[@]+"${acct_env[@]}"} \
             "${pf[@]}" ) </dev/null >/dev/null 2>&1 &
         pid=$!
-        ( sleep "$pf_timeout" && kill -KILL "$pid" 2>/dev/null ) &
+        ( sleep "$pf_timeout" && kill -KILL "$pid" 2>/dev/null ) >/dev/null 2>&1 &
         wpid=$!
         wait "$pid" || prc=$?
         kill "$wpid" 2>/dev/null || true
@@ -660,9 +660,11 @@ run_backend() {
         && exec "${cmd[@]}" ) < "$stdin_file" > "$OUT_TMP" 2>&1 &
     pid=$!
     # TERM at timeout, KILL after a grace period — a CLI wrapper that traps or
-    # fails to forward TERM must not defeat the timeout guarantee.
+    # fails to forward TERM must not defeat the timeout guarantee. The watchdog is
+    # silenced: its sleep outlives the kill below and would otherwise hold the
+    # caller's $(...) pipe open for the whole timeout.
     ( sleep "$timeout_s" && kill -TERM "$pid" 2>/dev/null \
-        && sleep "$grace_s" && kill -KILL "$pid" 2>/dev/null ) &
+        && sleep "$grace_s" && kill -KILL "$pid" 2>/dev/null ) >/dev/null 2>&1 &
     wpid=$!
     wait "$pid" || rc=$?
     kill "$wpid" 2>/dev/null || true
