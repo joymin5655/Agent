@@ -142,8 +142,8 @@ check "legacy-record-lands-in-unknown-bucket" $?
 # Still exactly 1 skipped line (the garbage one) — the legacy record is valid JSON.
 [[ "$OUT_A" == *"skipped malformed: 1"* ]]
 check "legacy-record-not-counted-as-skipped" $?
-# And it must not get a funnel row (an all-zero row) from which a candidate could surface.
-if [[ "$OUT_A" == *": match=0 ask=0 dispatched=0"* ]]; then
+# And it must not surface: neither by its name nor as an all-zero funnel row.
+if [[ "$OUT_A" == *"legacy1"* || "$OUT_A" == *": match=0 ask=0 dispatched=0"* ]]; then
   check "legacy-record-no-rule-candidate" 1
 else
   check "legacy-record-no-rule-candidate" 0

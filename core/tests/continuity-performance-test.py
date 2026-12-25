@@ -237,10 +237,16 @@ class PerformanceTests(unittest.TestCase):
 
 
 class CaptureScaleTests(unittest.TestCase):
-    """A second capture of a large transcript reads only what was appended (Stop hook budget 60s)."""
+    """A second capture of a large transcript reads only what was appended (Stop hook budget 60s).
 
-    SOURCE_BYTES = int(os.environ.get("CONTINUITY_CAPTURE_SCALE_BYTES", 200 * 1024 * 1024))
-    BUDGET_SECONDS = 60
+    20 MB with a 3 s limit instead of 200 MB with 60 s: the two full captures around the measured
+    one took 210 s on the CI runner and set the wall time of the whole run. A full second read
+    takes about 10 s at this size, so it still fails. For the real scale, set
+    CONTINUITY_CAPTURE_SCALE_BYTES=209715200 (the limit grows with it).
+    """
+
+    SOURCE_BYTES = int(os.environ.get("CONTINUITY_CAPTURE_SCALE_BYTES", 20 * 1024 * 1024))
+    BUDGET_SECONDS = max(3.0, 3.0 * SOURCE_BYTES / (20 * 1024 * 1024))
 
     def test_second_capture_of_large_transcript_is_incremental_and_identical(self) -> None:
         import shutil
