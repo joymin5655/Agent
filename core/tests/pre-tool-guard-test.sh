@@ -2441,6 +2441,14 @@ run_case "cont-comment-then-hash-word-deny" $'# \\\ninstall "a#b" \\\n  secrets/
 run_case "cont-comment-then-hash-quoted-deny" $'# \\\nsource "a #b" sec\\\nrets/app.env'  deny
 CONT_NOTES=$(printf '# note \\\n%.0s' $(seq 1 40))
 run_case "cont-comment-many-deny"       "${CONT_NOTES}"$'\nsource "a #b" sec\\\nrets/app.env'   deny
+run_case "cont-comment-many-word-deny"  "${CONT_NOTES}"$'\ncat "a#b" sec\\\nrets/k'             deny
+# the joined text holds 32 starts of a run: on both sides of that number nothing is lost
+CONT_NOTES=$(printf '# note \\\n%.0s' $(seq 1 31))
+run_case "cont-comment-31-word-deny"    "${CONT_NOTES}"$'\ncat "a#b" \\\nsecrets/k'              deny
+run_case "cont-comment-31-git-deny"     "${CONT_NOTES}"$'\ngit show "a#b" HEAD:sec\\\nrets/k'    deny
+run_case "cont-comment-31-source-deny"  "${CONT_NOTES}"$'\nsource "a#b" sec\\\nrets/app.env'     deny
+run_case "cont-comment-32-source-deny"  "# x "$'\\\n'"${CONT_NOTES}"$'\nsource sec\\\nrets/app.env' deny
+run_case "cont-comment-many-ls-allow"   "# x "$'\\\n# y \\\n'"${CONT_NOTES}"$'\nls -la \\\nsecrets/' allow
 run_case "cont-comment-mention-allow"   $'echo one # never cat \\\nls secrets/'          allow
 # an escaped backslash at a line end is no continuation: the next line is a command of its own
 run_case "cont-escaped-backslash-source-deny" $'echo x \\\\\nsource \\\n  .env'             deny
@@ -2459,6 +2467,7 @@ AWK_DIR="$(mktemp -d)"
 printf '#!/bin/sh\nexit 2\n' > "$AWK_DIR/awk"
 chmod +x "$AWK_DIR/awk"
 PATH="$AWK_DIR:$PATH" run_case "cont-awk-broken-deny" $'cat sec\\\nrets/k'                 deny
+PATH="$AWK_DIR:$PATH" run_case "cont-awk-broken-comment-deny" $'# \\\nsource sec\\\nrets/app.env' deny
 rm -rf "$AWK_DIR"
 # many continued lines stay fast (bash 3.2 is quadratic in a global substitution)
 CONT_MANY=$(printf 'echo a \\\n%.0s' $(seq 1 3000))

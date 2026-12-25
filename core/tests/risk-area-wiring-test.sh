@@ -430,11 +430,14 @@ run_case "j-cont-install-deny"       "$PROOT" $'install \\\n  vault/k /tmp/y'   
 run_case "j-cont-timeout-deny"       "$PROOT" $'timeout \\\n5 install vault/k /tmp/y'     deny
 # behind a comment that ends in a backslash, on a continued line that holds a # of its own
 run_case "j-cont-after-comment-deny" "$PROOT" $'# \\\ninstall "a#b" \\\n  vault/k /tmp/y'     deny
+CONT_NOTES=$(printf '# note \\\n%.0s' $(seq 1 40))
+run_case "j-cont-after-many-comments-deny" "$PROOT" "${CONT_NOTES}"$'\ninstall "a#b" \\\n  vault/k /tmp/y' deny
 run_case "j-cont-xargs-deny"         "$PROOT" $'echo vault/k \\\n  | xargs cat'             deny
 run_case "j-ctl-cont-ls-allow"       "$PROOT" $'ls -la \\\n  vault/'                        allow
 run_case "j-ctl-next-line-allow"     "$PROOT" $'cat README.md\nls vault/'                   allow
 PYTHONPATH="$NOYAML" run_case "j-noyaml-cont-install-deny" "$PROOT" $'install \\\n  vault/k /tmp/y' deny
 PYTHONPATH="$NOYAML" run_case "j-noyaml-cont-in-word-deny" "$PROOT" $'instal\\\nl vault/k /tmp/y' deny
+PYTHONPATH="$NOYAML" run_case "j-noyaml-cont-many-comments-deny" "$PROOT" "${CONT_NOTES}"$'\ninstal\\\nl vault/k /tmp/y' deny
 PYTHONPATH="$NOYAML" run_case "j-noyaml-cont-verb-deny"    "$PROOT" $'cat\\\n f'                     deny
 PYTHONPATH="$NOYAML" run_case "j-noyaml-cont-xargs-deny"   "$PROOT" $'ls | \\\n  xargs file'          deny
 

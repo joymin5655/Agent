@@ -3356,7 +3356,8 @@ _SECRET_TIMEOUT='g?timeout([[:space:]]+((-[A-Za-z]{0,63}[ks]|--[ks][a-z-]{0,63})
 # A wrapper in front (env, time, timeout/gtimeout with its duration, command, exec, sudo, xargs with its
 # options, NAME=value, a background launcher) or a
 # path (/usr/bin/install) does not hide it; `pip install`, `npm install`, `make install` are not it.
-_SECRET_CMD_START='(^|[;&|(`]|&&)[[:space:]]*(((env|nohup|time|command|exec|sudo|doas|nice|xargs|stdbuf)([[:space:]]+-[^[:space:]]+([[:space:]]+[^[:space:]-][^[:space:]]*)?)*|'"$_SECRET_TIMEOUT"'|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)[[:space:]]+)*([^[:space:]]*/)?install[[:space:]]+'  # supply-chain-scan: allow-literal wrapper names in a command-word regex, not a spawn
+# $_SEC_START goes in front of this pattern.
+_SECRET_CMD_START='[[:space:]]*(((env|nohup|time|command|exec|sudo|doas|nice|xargs|stdbuf)([[:space:]]+-[^[:space:]]+([[:space:]]+[^[:space:]-][^[:space:]]*)?)*|'"$_SECRET_TIMEOUT"'|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*)[[:space:]]+)*([^[:space:]]*/)?install[[:space:]]+'  # supply-chain-scan: allow-literal wrapper names in a command-word regex, not a spawn
 _SECRET_MORE_READERS='base64|base32|basenc|sort|uniq|cut|paste|column|join|comm|expand|unexpand|fmt|shuf|cksum|b2sum|sha1sum|sha224sum|sha384sum|zgrep|bzgrep|xzgrep|iconv|split|look|vim|nano|emacs|jq|yq'
 _secrets_verdict() {
   # a python3 that is missing, exits non-zero or is killed leaves `error` behind, never an allow
@@ -3367,22 +3368,13 @@ _S5_BLOCK=""
 _S5_WHY=""
 # Guards 5-11b look for a reader and its path on one line, and the shells join a line that ends in an
 # unescaped backslash to the next one. _SEC_TEXT is what they search: the command as written (a `source`
-# at the start of a continued line still matches) and, when it has such a line, every command again with
-# its lines joined. A comment ends with its line, backslash or not, and only a parser can tell which #
-# starts one: so what follows a line with a # is given on its own too (for 32 such lines in one run; the
-# next one counts as a comment). Stage 2 always lexes the command as written.
+# at the start of a continued line still matches) and, when it has such a line, once more with its lines
+# joined. _SEC_START is what may stand in front of a command word; without it one matches anywhere, for a
+# joined text that cannot show where each command starts. Stage 2 always lexes the command as written.
 _SEC_TEXT="$COMMAND"
+_SEC_START='(^|[;&|`(]|\bset\s+-a\s*&&)'
 if [[ "$COMMAND" == *$'\\\n'* ]]; then
-  _SEC_TEXT+=$'\n'$(printf '%s\n' "$COMMAND" | LC_ALL=C awk '
-    function give(  s, i) { for (s = 1; s <= starts; s++) { for (i = from[s]; i <= n; i++) printf "%s", part[i]; print "" } n = 0 }
-    !n { starts = from[1] = 1 }
-    match($0, /\\+$/) && RLENGTH % 2 {  # an even number of backslashes is escaped ones
-      part[++n] = substr($0, 1, length($0) - 1)
-      if (index($0, "#")) { if (starts < 32) from[++starts] = n + 1; else give() }
-      next
-    }
-    { part[++n] = $0; give() }
-    END { if (n) give() }' 2>/dev/null) || _SEC_TEXT+=$'\n'${COMMAND//\\$'\n'/}
+  _SEC_TEXT+=$'\n'$(hook_join_lines "$COMMAND") || _SEC_START=''
 fi
 # word gate of guards 5-11: each of their regexes requires secrets/ or .env
 _SEC=0
@@ -3462,7 +3454,7 @@ FIX: for inventory, use awk -F= on env files (key names only)."
 fi
 
 # 10. Risk Area #2 — source / .  .env  files (plaintext token echo risk)
-if (( _SEC )) && echo "$_SEC_TEXT" | grep -qiE '(^|[;&|`(]|\bset\s+-a\s*&&)\s*(\.\s|source\s).*(secrets/|/\.env(\.|$|\s)|\.env\b)'; then
+if (( _SEC )) && echo "$_SEC_TEXT" | grep -qiE "$_SEC_START"'\s*(\.\s|source\s).*(secrets/|/\.env(\.|$|\s)|\.env\b)'; then
   log_violation secrets "source secrets/.env blocked — plaintext token exposure risk"
   emit_deny "source secrets/.env blocked (Risk Area #2: secrets).
 WHY: sourcing an env file can echo tokens in plaintext into the session environment and transcript.
@@ -3584,7 +3576,7 @@ PY
   _CMD_FLAT=$(hook_flatten_lines "$COMMAND")
   if [[ "$_EXTRA_SECRET_AT" == "!UNPARSEABLE "* ]]; then
     if echo "$_SEC_TEXT" | grep -qiE "($_SECRET_READ_VERBS)\s+" \
-       || echo "$_SEC_TEXT" | grep -qiE "$_SECRET_CMD_START" \
+       || echo "$_SEC_TEXT" | grep -qiE "$_SEC_START$_SECRET_CMD_START" \
        || echo "$_CMD_FLAT" | grep -qiE "$_SECRET_INLINE_CODE" \
        || echo "$_CMD_FLAT" | grep -qiE "$_SECRET_HERESTRING" \
        || echo "$_SEC_TEXT" | grep -qiE "\|.*xargs" \
@@ -3612,7 +3604,7 @@ FIX: $_HC_FIX"
     # code (python3 -c "open('p')"), as guards 8 and 11 already catch for the built-in path.
     # The redirect operand is a word that holds the token, so `wc -c < README.md` stays allowed.
     if echo "$_SEC_TEXT" | grep -qiE "($_SECRET_READ_VERBS)\s+$_EXTRA_SECRET_AT" \
-       || echo "$_SEC_TEXT" | grep -qiE "$_SECRET_CMD_START$_EXTRA_SECRET_AT" \
+       || echo "$_SEC_TEXT" | grep -qiE "$_SEC_START$_SECRET_CMD_START$_EXTRA_SECRET_AT" \
        || echo "$_SEC_TEXT" | grep -qiE "(^|[^<])<>?\s*[\"']?$_EXTRA_SECRET_OPERAND" \
        || echo "$_CMD_FLAT" | grep -qiE "$_SECRET_INLINE_CODE$_EXTRA_SECRET_AT" \
        || echo "$_CMD_FLAT" | grep -qiE "$_SECRET_HERESTRING$_EXTRA_SECRET_AT" \

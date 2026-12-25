@@ -54,49 +54,55 @@ if [[ -z "$TARGET" ]]; then
 fi
 
 # What the rules below search: the code as written and, when a line of it ends in an unescaped backslash,
-# once more with such lines joined to the next one, as the languages do.
+# once more with such lines joined. START is what may stand in front of a command word (see hook_join_lines).
 SCAN="$TARGET"
+START='(^|[;&|`(])\s*'
 if [[ "$TARGET" == *$'\\\n'* ]]; then
-  SCAN+=$'\n'$(printf '%s\n' "$TARGET" | LC_ALL=C awk '
-    match($0, /\\+$/) && RLENGTH % 2 { printf "%s", substr($0, 1, length($0) - 1); next }
-    { print }' 2>/dev/null) || SCAN+=$'\n'${TARGET//\\$'\n'/}
+  SCAN+=$'\n'$(hook_join_lines "$TARGET") || START=''
 fi
 
-# Production secrets by environment variable name, and the usual ways to read one, looked for as text,
-# line by line. Seen: $NAME, ${NAME} (with a default, a slice or a trim too), printenv NAME, declare -p
-# NAME, awk ENVIRON["NAME"]; Python os.environ["NAME"], .get("NAME") and os.getenv("NAME"); JavaScript
-# process.env.NAME and process.env["NAME"].
+# Production secrets by environment variable name, and the usual ways to read one, looked for as text.
+# Seen: $NAME, ${NAME} (with a default, a slice or a trim too), printenv NAME, declare -p NAME, awk
+# ENVIRON["NAME"]; Python os.environ["NAME"], .get("NAME") and os.getenv("NAME"); JavaScript
+# process.env.NAME and process.env["NAME"], also of Bun, Deno and import.meta. Between brackets the name
+# counts with any quotes or none.
 # Not a read: ${NAME:+set} (is it set, without the value), ${#NAME} (its length), a longer name that
-# starts with NAME, a plain assignment to the variable, and code that deletes it (strip_deletes).
+# starts with NAME (except $NAME_X, denied as before), a plain assignment to the variable, and code that
+# deletes it (strip_deletes).
 # Counted as reads although a statement of their own prints nothing: `: "${NAME:?}"`,
 # os.environ["NAME"]: str = "x" and process.env.NAME ??= "x". Inside a string or an expression some of
 # them hand the value on, and only a parser of the language can tell.
 # NOT seen: a name built at run time, the environment under another name (e = os.environ,
-# (process.env as any), process["env"]), a call split over lines inside its brackets,
-# os.environ.pop("NAME") and .setdefault("NAME", ...), what takes the whole environment (env, set,
-# dict(os.environ), const { NAME } = process.env), and any other language.
+# (process.env as any), process["env"]), os.environ.pop("NAME") and .setdefault("NAME", ...), what takes
+# the whole environment (env, set, dict(os.environ), const { NAME } = process.env), and any other language.
 ENV_NAME='(AWS_SECRET_ACCESS_KEY|GCP_SERVICE_ACCOUNT_KEY|CLOUDFLARE_API_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|STRIPE_SECRET_KEY|GITHUB_TOKEN|SUPABASE_SERVICE_ROLE_KEY)'
-ENV_QUOTED="[[:space:]]*[A-Za-z]?[A-Za-z]?[\"'\`]${ENV_NAME}[\"'\`]"  # b"NAME", rb"NAME" too
-ENV_INDEX='\['"${ENV_QUOTED}"'[[:space:]]*\]'
+ENV_INDEX='\[([^]]*[^]A-Za-z0-9_])?'"${ENV_NAME}"'([^]A-Za-z0-9_][^]]*)?\]'
 NOT_ASSIGNED='==|$|[[:space:]]+([^=[:space:]]|==|$)'
 AFTER_NAME="([^A-Za-z0-9_\$=[:space:]]|${NOT_ASSIGNED})"  # the name must end here
 AFTER_INDEX="([^=[:space:]]|${NOT_ASSIGNED})"             # the ] has ended it: ["NAME"]or"x" is a read
-ENV_READ='\$'"${ENV_NAME}"
-ENV_READ+='|\$\{'"${ENV_NAME}"'([^A-Za-z0-9_+:]|:[^+])'
-ENV_READ+='|(printenv|(declare|typeset|export)[[:space:]]+-[A-Za-z]*p[A-Za-z]*)([[:space:]]+[^[:space:];&|]+)*[[:space:]]+["'"'"']?'"${ENV_NAME}"'([^A-Za-z0-9_]|$)'
+JS_ENV='[[:space:]]*[?!]*\.[[:space:]]*env[[:space:]]*[?!]*'  # what follows process, Bun, import.meta: .env, ?.env?
+# words on one line
+ENV_WORDS='\$'"${ENV_NAME}"
+ENV_WORDS+='|(printenv|(declare|typeset|export)([[:space:]]+[-+][A-Za-z]+)*[[:space:]]+-[A-Za-z]*p[A-Za-z]*)([[:space:]]+[^[:space:];&|]+)*[[:space:]]+["'"'"']?'"${ENV_NAME}"'([^A-Za-z0-9_]|$)'
+# forms with brackets or dots, which may go on in the next line
+ENV_FORMS='\$\{'"${ENV_NAME}"'([^A-Za-z0-9_+:]|:([^+]|$))'
 # f"{os.environ['NAME']=}" (also =!r, =:>9) prints it; a value to assign cannot start like that
-ENV_READ+="|(environb?|ENVIRON)[[:space:]]*${ENV_INDEX}(${AFTER_INDEX}|[[:space:]]*=[[:space:]]*([}!:]|\$))"
-ENV_READ+='|(environb?[[:space:]]*\.[[:space:]]*get|getenvb?)[[:space:]]*\([^)]*'"${ENV_QUOTED}"  # key="NAME" too
-JS_ENV='process[[:space:]]*[?!]*\.[[:space:]]*env[[:space:]]*'  # process.env, process?.env
-ENV_READ+="|${JS_ENV}"'[?!]*\.[[:space:]]*'"${ENV_NAME}${AFTER_NAME}"
-ENV_READ+="|${JS_ENV}"'[?!]*\.?[[:space:]]*'"${ENV_INDEX}${AFTER_INDEX}"
+ENV_FORMS+="|(environb?|ENVIRON)[[:space:]]*${ENV_INDEX}(${AFTER_INDEX}|[[:space:]]*=[[:space:]]*([}!:]|\$))"
+ENV_FORMS+='|(env(ironb?)?[[:space:]]*[?!]*\.[[:space:]]*get|getenvb?)[[:space:]]*\(([^)]*[^A-Za-z0-9_)])?'"${ENV_NAME}"'([^A-Za-z0-9_]|$)'
+ENV_FORMS+='|[])A-Za-z0-9_$]'"${JS_ENV}(\\.[[:space:]]*${ENV_NAME}${AFTER_NAME}|\\.?[[:space:]]*${ENV_INDEX}${AFTER_INDEX})"
+
+# reads_env <code>: does it hold one of them, on a line or (the forms) over several?
+reads_env() {
+  printf '%s\n' "$1" | LC_ALL=C grep -qE "$ENV_WORDS|$ENV_FORMS" ||
+    printf '%s\n' "$1" | tr '\n' ' ' | LC_ALL=C grep -qE "$ENV_FORMS"
+}
 
 # strip_deletes <code>: the code without `del os.environ["A"], os.environ["B"]` and `delete process.env.A`.
 # They give the value to nobody wherever they stand: as code they remove it, in a string they are text.
 # On a sed failure the code comes back whole.
 ANY_INDEX="\\[[[:space:]]*[\"'\`][A-Za-z0-9_]+[\"'\`][[:space:]]*\\]"
 PY_VARIABLE='(os[[:space:]]*\.[[:space:]]*)?environ[[:space:]]*'"$ANY_INDEX"
-JS_VARIABLE="${JS_ENV}"'(\.[[:space:]]*[A-Za-z_][A-Za-z0-9_]*|'"$ANY_INDEX"')'
+JS_VARIABLE='[A-Za-z_$][A-Za-z0-9_$.]*'"${JS_ENV}"'(\.[[:space:]]*[A-Za-z_][A-Za-z0-9_]*|'"$ANY_INDEX"')'
 strip_deletes() {
   printf '%s\n' "$1" | LC_ALL=C sed -E \
     -e "s/(^|[^A-Za-z0-9_.])del[[:space:]]+${PY_VARIABLE}([[:space:]]*,[[:space:]]*${PY_VARIABLE})*/\\1 /g" \
@@ -105,7 +111,14 @@ strip_deletes() {
 }
 
 REASON=""
-if echo "$SCAN" | grep -qE '(^|[;&|`(])\s*(npx|pnpm|npm exec)?\s*(supabase|prisma|knex)\s+(db\s+push|migration\s+(up|apply)|migrate\s+(up|deploy))'; then
+# the denies first: an ask must not hide one
+if echo "$SCAN" | grep -qiE '(^|[^A-Za-z0-9_.-])secrets/'; then  # not the end of a longer name
+  REASON="secrets/ path reference"
+elif echo "$SCAN" | grep -qiE '(\.\s|source\s)[^|;&]*(/\.env(\.|$|\s)|\.env\b)'; then
+  REASON="source .env (token plaintext exposure risk)"
+elif reads_env "$SCAN" && reads_env "$(strip_deletes "$SCAN")"; then
+  REASON="production secret env var reference"
+elif echo "$SCAN" | grep -qE "$START"'(npx|pnpm|npm exec)?\s*(supabase|prisma|knex)\s+(db\s+push|migration\s+(up|apply)|migrate\s+(up|deploy))'; then
   REASON="R4 production-db (DB migration command)"
 elif echo "$SCAN" | grep -qE '(alembic\s+upgrade|django-admin\s+migrate|rails\s+db:migrate)'; then
   REASON="R4 production-db (DB migration command)"
@@ -113,12 +126,6 @@ elif echo "$SCAN" | grep -qE '(supabase|firebase|vercel|netlify)\s+functions?\s+
   REASON="R4 edge-function-deploy (serverless function deploy)"
 elif echo "$SCAN" | grep -qE '(wrangler\s+(pages|workers)\s+deploy|fly\s+deploy|vercel\s+--prod|netlify\s+deploy\s+--prod|gh\s+workflow\s+run\s+[^ ]*deploy)'; then
   REASON="R4 production-deploy (production deploy command)"
-elif echo "$SCAN" | grep -qE '(^|[^A-Za-z0-9_.-])secrets/'; then  # not the end of a longer name
-  REASON="secrets/ path reference"
-elif echo "$SCAN" | grep -qE '(\.\s|source\s)[^|;&]*(/\.env(\.|$|\s)|\.env\b)'; then
-  REASON="source .env (token plaintext exposure risk)"
-elif echo "$SCAN" | grep -qE "$ENV_READ" && strip_deletes "$SCAN" | grep -qE "$ENV_READ"; then
-  REASON="production secret env var reference"
 fi
 
 if [[ -z "$REASON" ]]; then
