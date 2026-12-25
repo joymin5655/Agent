@@ -495,7 +495,7 @@ start_job() {
 }
 
 run_parallel() {
-  local order next=0 total i idx label cmd rc dur dir
+  local order seen=" " next=0 total=${#LABELS[@]} i idx label cmd rc dur dir
   local pids=() idxs=() keep_pids keep_idxs
   export TEST_PARTS="${TEST_PARTS:-$JOBS}"
   # pip --user packages must stay importable under the per-job HOME
@@ -516,7 +516,12 @@ run_parallel() {
         { print (($0 in w) ? w[$0] : 1), NR - 1 }' \
     | sort -k1,1nr -k2,2n | awk '{ print $2 }'
   )
-  total=${#order[@]}
+  # a line lost or repeated on the way would drop or repeat a check: every index, exactly once
+  for idx in ${order[@]+"${order[@]}"}; do seen="$seen$idx "; done
+  [[ ${#order[@]} -eq $total ]] || die_usage "cannot order the checks (${#order[@]} of $total)"
+  for ((i = 0; i < total; i++)); do
+    [[ "$seen" == *" $i "* ]] || die_usage "cannot order the checks (check $i is missing)"
+  done
   while [[ $next -lt $total || ${#pids[@]} -gt 0 ]]; do
     while [[ $next -lt $total && ${#pids[@]} -lt $JOBS ]]; do
       idx=${order[$next]}

@@ -721,6 +721,18 @@ done
 [[ "$(printf '%s' "$union" | grep . | sort)" == "$(par "$D" --list | sort)" ]]; check "shard-plus-jobs-runs-each-check-once" $?
 
 D=$(fresh_dir)
+for c in a b c; do write_pass_stub "$D/$c-test.sh"; done
+mkdir "$D/bin"
+# a sort that loses a line, then one that repeats a line in place of another, when it orders the checks
+for lose in 'head -n 2' "awk 'NR == 2 { print prev; next } { prev = \$0; print }'"; do
+  printf '%s\n' '#!/usr/bin/env bash' "case \"\$*\" in *-k1,1nr*) \"$(command -v sort)\" \"\$@\" | $lose ;; *) exec \"$(command -v sort)\" \"\$@\" ;; esac" > "$D/bin/sort"
+  chmod +x "$D/bin/sort"
+  OUT="$(PATH="$D/bin:$PATH" par "$D" --jobs 2)"; RC=$?
+  [[ $RC -eq 1 ]]; check "jobs-broken-order-exit-1 (${lose%% *})" $?
+  printf '%s\n' "$OUT" | grep -qF 'cannot order the checks'; check "jobs-broken-order-says-so (${lose%% *})" $?
+done
+
+D=$(fresh_dir)
 for c in a b; do
   printf '%s\n' '#!/usr/bin/env bash' "printf '%s\n' \"\$TMPDIR \$HOME \$AGENT_GATE_SINK_DIR \${TEST_PARTS:-unset}\" > \"$D/$c.env\"" > "$D/$c-test.sh"
 done
