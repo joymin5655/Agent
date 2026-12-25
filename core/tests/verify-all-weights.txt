@@ -6,8 +6,8 @@
 # Source: median of the `PASS <label> (Ns)` lines of ten full runs of main 7138b7d on GitHub Actions
 # (run 51721304585, ubuntu-latest, 4 shards, --jobs 4), 2026-12-25. Exceptions: pre-tool-guard-test.sh
 # and log-origin-test.sh run the guard battery in parts that use every core, so they are weighted by
-# CPU cost (600), not wall seconds. continuity-performance-test.sh is an estimate (25): its transcript
-# was cut from 200 MB to 20 MB after those runs.
+# CPU cost (600), not wall seconds. continuity-performance-test.sh is from run 51724127357: its
+# transcript was cut from 200 MB to 20 MB after those ten runs.
 # Re-measure when a battery grows or shrinks materially; a stale weight only costs shard balance,
 # never correctness (every check still runs in exactly one shard).
 log-origin-test.sh 600
@@ -20,6 +20,7 @@ shellcheck-gate.sh 62
 continuity-hook-test.sh 55
 call-worker-test.sh 53
 reorg-sync-test.sh 50
+continuity-performance-test.sh 37
 antigravity-worker-test.sh 32
 loop-write-guard-test.sh 31
 antigravity-adapter-test.sh 30
@@ -28,7 +29,6 @@ writing-critique-test.sh 30
 commit-message-strip-test.sh 29
 council-escalation-gate-test.sh 26
 floor-guard-test.sh 26
-continuity-performance-test.sh 25
 adapter-parity.sh 24
 hook-input-decode-residual-test.sh 21
 review-gate-test.sh 21
