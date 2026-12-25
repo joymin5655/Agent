@@ -101,6 +101,32 @@ out="$(run prune 30 2>&1)"; rc=$?
 check "prune removes only snapshots older than N days" $?
 [[ "$out" == *"pruned 1 snapshot(s)"* ]]; check "prune reports count" $?
 
+# (l) names git quotes in its listing are copied whole, and nothing after them is left out
+echo q > "$REPO/a-한글 파일.txt"
+echo q > "$REPO/a-q\"uote.txt"
+echo z > "$REPO/z-last.txt"
+run save names >/dev/null 2>&1; rc=$?
+nsnap="$(find "$SAFE_STASH_ROOT" -mindepth 1 -maxdepth 1 -type d -name '*-names' | head -1)"
+[[ $rc -eq 0 && -f "$nsnap/a-한글 파일.txt" && -f "$nsnap/a-q\"uote.txt" && -f "$nsnap/z-last.txt" ]]
+check "save copies untracked files with non-ASCII, space or quote in the name" $?
+
+# (m) restore takes the snapshots of exactly that slug, not of one that ends the same way
+mkdir -p "$SAFE_STASH_ROOT/2020-01-01-000000-tail" "$SAFE_STASH_ROOT/2030-01-01-000000-my-tail"
+echo mine > "$SAFE_STASH_ROOT/2020-01-01-000000-tail/t.txt"
+echo other > "$SAFE_STASH_ROOT/2030-01-01-000000-my-tail/t.txt"
+run restore tail >/dev/null 2>&1; rc=$?
+[[ $rc -eq 0 && "$(cat "$REPO/t.txt")" == "mine" ]]; check "restore skips a newer snapshot of my-tail" $?
+mkdir -p "$SAFE_STASH_ROOT/2030-01-01-000000-my-only"
+run restore only >/dev/null 2>&1; rc=$?
+[[ $rc -eq 1 ]]; check "restore does not take my-only for only" $?
+
+# (n) a save that fails part way leaves no temporary list behind
+mkdir -p "$TMP_DIR/broken" "$TMP_DIR/scratch"
+git -C "$TMP_DIR/broken" init -q
+ln -s nowhere "$TMP_DIR/broken/dangling"
+(cd "$TMP_DIR/broken" && TMPDIR="$TMP_DIR/scratch" bash "$SCRIPT" save broken) >/dev/null 2>&1; rc=$?
+[[ $rc -ne 0 && -z "$(find "$TMP_DIR/scratch" -type f)" ]]; check "failed save leaves no temporary file" $?
+
 # (j) invalid prune arg
 run prune abc >/dev/null 2>&1; rc=$?
 [[ $rc -eq 1 ]]; check "prune non-numeric exits 1" $?

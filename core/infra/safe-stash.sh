@@ -49,18 +49,21 @@ cmd_save() {
   mkdir -p "$dest"
 
   if [[ $# -eq 0 ]]; then
-    local files
-    files="$(git -C "$REPO_ROOT" ls-files --others --exclude-standard)"
-    if [[ -z "$files" ]]; then
+    # NUL-separated: the line form quotes non-ASCII names, which are then not file names.
+    # A file, not a process substitution, so that a failing git still stops the script.
+    # Not local: the EXIT trap removes it when a failing command ends the script.
+    list="$(mktemp "${TMPDIR:-/tmp}/safe-stash.XXXXXX")"
+    trap 'rm -f "$list"' EXIT
+    git -C "$REPO_ROOT" ls-files -z --others --exclude-standard > "$list"
+    if [[ ! -s "$list" ]]; then
       echo "safe-stash: no untracked files to save" >&2
       rmdir "$dest"
       return 0
     fi
-    while IFS= read -r f; do
-      [[ -z "$f" ]] && continue
+    while IFS= read -r -d '' f; do
       mkdir -p "$dest/$(dirname "$f")"
       cp -p "$REPO_ROOT/$f" "$dest/$f"
-    done <<< "$files"
+    done < "$list"
   else
     for p in "$@"; do
       local abs="$REPO_ROOT/$p"
@@ -78,9 +81,11 @@ cmd_restore() {
   local slug="${1:-}"
   [[ -z "$slug" ]] && usage
 
-  local latest
-  latest="$(find "$BACKUP_ROOT" -maxdepth 1 -type d -name "*-${slug}" 2>/dev/null \
-    | sort | tail -1)"
+  # The name is the stamp cmd_save writes, then exactly the slug. Globs sort, so the last is newest.
+  local latest="" dir
+  for dir in "$BACKUP_ROOT"/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-"$slug"; do
+    [[ -d "$dir" ]] && latest="$dir"
+  done
   if [[ -z "$latest" ]]; then
     echo "no snapshot found for slug: $slug" >&2
     return 1

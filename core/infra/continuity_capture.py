@@ -32,11 +32,32 @@ _VENDOR = re.compile(
     r"|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}"
     r"|AIza[A-Za-z0-9_-]{20,})"
 )
+# A value is one of three forms. A quote may carry backslashes: in a JSON record a quote inside
+# a string is \", and in JSON inside JSON \\\". A quoted value with spaces or separators in it
+# starts neither with a space nor with punctuation that carries on the code after a string, so that
+# in split("token=")[1] the closing quote is not taken for an opening one. It ends neither with a
+# space nor with : or =, as then the quote opens the next value of an unclosed one.
+# A run of backslashes is only tried from its start, which keeps a long one from taking quadratic
+# time.
 _ASSIGNMENT = re.compile(
-    r"(?P<prefix>[\"']?(?:[A-Za-z_][A-Za-z0-9_.-]*"
+    r"(?P<prefix>(?:(?<!\\)\\*[\"'])?(?:[A-Za-z_][A-Za-z0-9_.-]*"
     r"(?:token|password|passwd|secret|api_key|apikey|private_key)"
-    r"|token|password|passwd|secret|api_key|apikey|private_key)[\"']?\s*[:=]\s*)"
-    r"(?P<quote>[\"']?)(?P<value>[^\s\"',;\]}]{4,})(?P=quote)", re.IGNORECASE
+    r"|token|password|passwd|secret|api_key|apikey|private_key)(?:\\*[\"'])?\s*[:=]\s*)"
+    r"(?:"
+    # in plain quotes, on one line; a backslash escapes the next character
+    r"(?P<quote>[\"'])(?P<quoted>"
+    r"(?![\s),;:\]}+.])(?:\\.|(?!(?P=quote))[^\\\n]|\\(?=(?P=quote))){4,}(?<![\s:=])"
+    # one word may start with any punctuation
+    r"|[^\s\"',;\]}]{4,}"
+    r")(?P=quote)"
+    # in escaped quotes: may hold more deeply escaped quotes, and does not run past an escaped
+    # line break
+    r"|(?P<escaped>\\+[\"'])(?![\s),;:\]}+.])"
+    r"(?P<inner>(?:(?!(?P=escaped)|\\[nr])[^\n]|(?<=\\)(?P=escaped)){4,})"
+    r"(?<![\s:=])(?P=escaped)"
+    # bare: stops before an escaped quote, which belongs to the text around the value
+    r"|(?P<bare>(?=[^\s\"',;\]}]{4})(?:[^\s\\\"',;\]}]|\\+(?![\\\"']))+)"
+    r")", re.IGNORECASE
 )
 _AUTH = re.compile(r"\b(Bearer|Basic)\s+[A-Za-z0-9_+/=.-]{6,}", re.IGNORECASE)
 _URL_SECRET = re.compile(
@@ -55,9 +76,11 @@ def _builtin_mask(text: str) -> str:
     text = _URL_SECRET.sub(lambda m: m.group(1) + "[REDACTED:credential]", text)
 
     def replace(m: re.Match[str]) -> str:
-        if m.group("value").startswith("[REDACTED:"):
+        value = m.group("quoted") or m.group("inner") or m.group("bare")
+        if value.startswith("[REDACTED:"):
             return m.group(0)
-        return m.group("prefix") + m.group("quote") + "[REDACTED:credential]" + m.group("quote")
+        quote = m.group("quote") or m.group("escaped") or ""
+        return m.group("prefix") + quote + "[REDACTED:credential]" + quote
 
     return _ASSIGNMENT.sub(replace, text)
 

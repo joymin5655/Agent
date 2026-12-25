@@ -636,6 +636,18 @@ ag9 AGENT_GATE_SINK_DIR=/tmp/ag9-leak bash "$SCRIPT" "$SAMPLE" >/dev/null 2>"$TM
 [[ $RC -eq 0 && "$(cat "$TMP_DIR/ag9.err")" == *"AGENT_GATE_SINK_DIR=/tmp/ag9-leak"* ]]; check "sink-polluted-default-mode-warn" $?
 echo
 
+# an option that takes a value, given none, is a usage error. The time limit is the point: a
+# `shift 2` with one argument left shifts nothing and the option loop never ends.
+limited() { python3 -I -c 'import subprocess, sys
+try: sys.exit(subprocess.run(sys.argv[1:], timeout=15).returncode)
+except subprocess.TimeoutExpired: sys.exit(124)' "$@"; }
+for opt in --window --routing-log --model-registry --registry --logs-dir --fatigue --stale-days; do
+  limited bash "$SCRIPT" --gates "$opt" >/dev/null 2>"$TMP_DIR/opt.err"; RC=$?
+  [[ $RC -eq 2 && "$(cat "$TMP_DIR/opt.err")" == *"$opt needs a value"*usage:* ]]; check "no-value-last-arg$opt" $?
+  limited bash "$SCRIPT" "$opt" --json >/dev/null 2>"$TMP_DIR/opt.err"; RC=$?
+  [[ $RC -eq 2 ]]; check "no-value-before-another-option$opt" $?
+done
+
 echo
 echo "=== Results: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]

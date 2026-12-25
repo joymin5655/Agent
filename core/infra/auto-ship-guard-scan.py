@@ -65,7 +65,29 @@ DEFAULT_SECRETS_REGEX = (
 SECRETS_REGEX = os.environ.get("AGENT_SECRETS_REGEX", DEFAULT_SECRETS_REGEX)
 
 SECRET_RE = re.compile(SECRETS_REGEX, re.IGNORECASE)
-FILE_HEADER_RE = re.compile(r"^diff --git a/(\S+) b/(\S+)")
+
+# git writes a path in C quotes when it holds a quote, a backslash, a control character or (by
+# default) a byte outside ASCII: \" \\ \t ... and \ooo for one byte.
+QUOTED_PATH_RE = re.compile(r'"((?:[^"\\]|\\[0-7]{3}|\\[abtnvfr"\\])*)"')
+ESCAPE_RE = re.compile(rb"\\([0-7]{3}|.)")
+ESCAPES = dict(zip(b'abtnvfr"\\', b'\a\b\t\n\v\f\r"\\'))
+
+
+def unescape(match: re.Match[bytes]) -> bytes:
+    code = match.group(1)
+    return bytes([int(code, 8) & 0xFF if len(code) == 3 else ESCAPES[code[0]]])
+
+
+def new_path(line: str) -> str:
+    """The path on a `+++ ` header line without its b/ prefix; "" when it cannot be read."""
+    name = line[4:].rstrip("\n").rstrip("\t")  # git adds a tab after a name with a space
+    if name.startswith('"'):
+        quoted = QUOTED_PATH_RE.fullmatch(name)
+        if not quoted:
+            return ""
+        raw = ESCAPE_RE.sub(unescape, quoted.group(1).encode("utf-8", "replace"))
+        name = raw.decode("utf-8", "replace")
+    return name[2:] if name.startswith("b/") else ""
 
 
 def is_exempt(path: str) -> bool:
@@ -75,19 +97,30 @@ def is_exempt(path: str) -> bool:
 def main() -> int:
     current_path = ""
     skip_chunk = False
+    in_header = False
     hits: list[tuple[str, str]] = []
 
     for line in sys.stdin:
-        m = FILE_HEADER_RE.match(line)
-        if m:
-            current_path = m.group(2)
-            skip_chunk = is_exempt(current_path)
+        if line.startswith("diff "):
+            # A new file. It is scanned unless its +++ line is read and names an exempt path, so
+            # that no exemption carries over from the file before.
+            current_path, skip_chunk, in_header = line.rstrip("\n"), False, True
             continue
+
+        if in_header:
+            if line.startswith("@@"):
+                in_header = False
+            elif line.startswith("+++ "):
+                path = new_path(line)
+                if path:
+                    current_path, skip_chunk = path, is_exempt(path)
+                continue
 
         if skip_chunk:
             continue
 
-        if line.startswith("+") and not line.startswith("+++"):
+        # The +++ header was read above, so here "+++" is an added line whose text starts with "++".
+        if line.startswith("+"):
             match = SECRET_RE.search(line)
             if match:
                 snippet = line.rstrip("\n")
@@ -100,7 +133,9 @@ def main() -> int:
             f"BLOCK: risk-area 'secrets' violated — {len(hits)} hit in non-EXEMPT file(s):\n"
         )
         for path, snippet in hits[:5]:
-            sys.stderr.write(f"  {path}: {snippet}\n")
+            # A path may hold a newline or a terminal escape sequence.
+            shown = path if path.isprintable() else repr(path)
+            sys.stderr.write(f"  {shown}: {snippet}\n")
         return 1
 
     return 0
