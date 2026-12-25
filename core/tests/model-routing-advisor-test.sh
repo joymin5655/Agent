@@ -127,14 +127,16 @@ else
   bad "e1-no-sink-file-created" "sink appeared: before=$BEFORE_EXISTS after=$AFTER_EXISTS"
 fi
 # No AGENT_MODEL_ROUTING_SINK in env at all, run from $WORK — still no default log appears.
+# The exit code counts too: a hook that crashed would leave no log either.
+RC=0
 (cd "$WORK" && printf '%s' "$(evt Task general-purpose)" \
   | env -u AGENT_MODEL_ROUTING_SINK -u AGENT_GATE_SINK_DIR -u CLAUDE_PROJECT_DIR \
-    AGENT_REGISTRY_PATH="$REG" python3 "$HOOK" >/dev/null 2>&1)
+    AGENT_REGISTRY_PATH="$REG" python3 "$HOOK" >/dev/null 2>&1) || RC=$?
 LOGDIR="$WORK/.agent/logs"
-if [[ ! -d "$LOGDIR" ]]; then
+if [[ "$RC" -eq 0 && ! -d "$LOGDIR" ]]; then
   ok "e2-no-default-log-dir-created"
 else
-  bad "e2-no-default-log-dir-created" "$LOGDIR exists"
+  bad "e2-no-default-log-dir-created" "rc=$RC, log folder: $(ls -d "$LOGDIR" 2>/dev/null || echo none)"
 fi
 
 echo
