@@ -113,7 +113,7 @@ check "role-tier-in-fallback-tier-args" "$ok_fb_tier"
 # EVERY tier of EVERY gateway backend, not only the tiers some role happens to
 # reference: an unpinned tier is a latent default-model, default-tools dispatch
 # the moment a role points at it. No shipped backend carries a gateway since the
-# kiro lanes were retired (2026-10, legacy/lanes-2026-10/), so the loop below is
+# kiro lanes were retired (2026-10), so the loop below is
 # empty and the check passes vacuously; it stays so a re-added gateway lane is
 # held to the same contract.
 ok_gw_tier=0

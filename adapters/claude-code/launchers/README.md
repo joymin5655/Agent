@@ -34,4 +34,5 @@ ln -sf "$PWD/adapters/claude-code/launchers/claude-research" ~/bin/claude-resear
 (or `setup.sh --launchers`, which does the same three `ln -sf` links.)
 
 The `claude-ox` launcher (Claude Code routed through the OpenRouter gateway) was retired
-2026-10-08 with the OpenRouter lane; see `legacy/lanes-2026-10/README.md`.
+2026-10-08 with the OpenRouter lane; git history has its template (0.16.3):
+`git show 5338353:legacy/lanes-2026-10/launchers/claude-ox.template`.

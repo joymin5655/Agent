@@ -346,9 +346,8 @@ install_codex() {
 
 # ---------------------------------------------------------------------------
 # Antigravity (agy) CLI — worker lane + native-hook plugin folder
-# (adapters/antigravity/README.md). Successor to the retired gemini CLI adapter
-# (legacy/lanes-2026-10/gemini/); default auth lives in the OS keyring, API-key
-# auth is opt-in guidance.
+# (adapters/antigravity/README.md). Successor to the retired gemini CLI adapter;
+# default auth lives in the OS keyring, API-key auth is opt-in guidance.
 # ---------------------------------------------------------------------------
 install_antigravity() {
     echo "=== Antigravity CLI (worker lane + native-hook plugin) ==="
@@ -365,8 +364,8 @@ install_antigravity() {
     # it does not depend on ~/.gemini/antigravity-cli existing. If only the old
     # path (pre-2026-09) has a file, the worker migrates it on first dispatch —
     # this install step never needs the old dir to be present. (~/.gemini/agent-tiers.json,
-    # which the retired --gemini installer seeded, belonged to the gemini adapter under
-    # legacy/lanes-2026-10/gemini/, not this lane.) The old file is never deleted;
+    # which the retired --gemini installer seeded, belonged to that gemini adapter,
+    # not this lane.) The old file is never deleted;
     # --doctor WARNs when both exist and differ.
     mkdir -p "$HOME/.agent"
     if [[ ! -f "$HOME/.agent/antigravity-tiers.json" ]]; then
@@ -1282,7 +1281,7 @@ print("main=%s reviewers=%s" % (m, ",".join(r) or "-"))' "$profile_file" 2>/dev/
     #     (`env` block; base dir honors CLAUDE_CONFIG_DIR like CODEX_CONFIG/GEMINI_SETTINGS
     #     do); codex/gemini configs are text-scanned for the names (a mention inside a
     #     comment also warns). The gemini file is what the retired --gemini installer
-    #     wrote (legacy/lanes-2026-10/gemini/); old installs keep it, so it is still scanned.
+    #     wrote; old installs keep it, so it is still scanned.
     #     Limit: sink dir + marker leaked together with the SAME path
     #     (e.g. both in one settings env block) look like a runner to the process-env test —
     #     the settings-file scan is what catches that case.

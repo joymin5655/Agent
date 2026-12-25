@@ -178,7 +178,9 @@ instrument nobody executes measures nothing.
 ## Retired gates
 
 A retired gate loses its `GATE` line (the digest would otherwise report it DEAD forever),
-its hook registration and its place in `core/hooks/`; the script moves to
-`legacy/<name>/` with a README that records the date, the reason and the restore steps.
+its hook registration and its place in `core/hooks/`. The script and its tests are deleted;
+the entry below records the date, the reason and a commit that still has them.
 
-- `top-edit-advisor` (advise, sink `-`, retired 2026-10-20): `legacy/top-edit-advisor/README.md`.
+- `top-edit-advisor` (advise, sink `-`, retired 2026-10-20): a PostToolUse reminder every +15
+  direct edits that never blocked, and whose `systemMessage` never reached the model. Files
+  removed; reasons and restore steps: `git show 5338353:legacy/top-edit-advisor/README.md`.
