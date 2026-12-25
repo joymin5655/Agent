@@ -3364,7 +3364,7 @@ _SECRET_MORE_READERS='base64|base32|basenc|sort|uniq|cut|paste|column|join|comm|
 _secrets_verdict() {  # _secrets_verdict <command> [join]
   # a python3 that is missing, exits non-zero or is killed leaves `error` behind, never an allow
   [[ -n "${_S5_PY-}" ]] || _load_s5_py
-  printf '%s\n' "$_S5_PY" | SCAN_INPUT="$1" SCAN_READERS="$_SECRET_MORE_READERS|$_SECRET_STAGE12_ONLY" python3 -I - "${2:-}" 2>/dev/null || printf 'error'
+  printf '%s\n' "$_S5_PY" | SCAN_INPUT="$1" SCAN_READERS="$_SECRET_MORE_READERS|$_SECRET_STAGE12_ONLY" python3 -I - ${2:+"$2"} 2>/dev/null || printf 'error'
 }
 _S5_BLOCK=""
 _S5_WHY=""

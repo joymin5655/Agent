@@ -2261,7 +2261,7 @@ FAULT_PY="$(command -v python3)"
 export FAULT_PY
 cat > "$FAULT_DIR/python3" <<'SH'
 #!/bin/sh
-if [ "$#" -eq 2 ] && [ "$1" = "-I" ] && [ "$2" = "-" ]; then
+if [ "$*" = "-I -" ] || [ "$*" = "-I - join" ]; then   # the scan; `join` for a git read
   script=$(cat)
   case "$script" in
     *"Stage 2 of guard 5"*)
@@ -2272,10 +2272,10 @@ if [ "$#" -eq 2 ] && [ "$1" = "-I" ] && [ "$2" = "-" ]; then
         sigterm) printf inert; kill -TERM $$ ;;
         empty) exit 0 ;;
         garbage) printf 'Traceback (most recent call last)'; exit 0 ;;
-        truncated) printf '%s' "$script" | "$FAULT_PY" -I - | head -c 3; exit 0 ;;
+        truncated) printf '%s' "$script" | "$FAULT_PY" "$@" | head -c 3; exit 0 ;;
       esac ;;
   esac
-  printf '%s' "$script" | "$FAULT_PY" -I -
+  printf '%s' "$script" | "$FAULT_PY" "$@"
   exit $?
 fi
 exec "$FAULT_PY" "$@"
@@ -2297,7 +2297,7 @@ run_case_timed "s2fault-control-git-show-allow"   "$S2_GITGAP" allow FAKE_FAULT=
 # the work budget: a verb chain the scan cannot finish is `limit`, a deny for the git kind too
 run_case_timed "kind2-pathological-verb-chain-deny" "git log --oneline -- secrets/; sudo ${CATS}" deny
 # guard 3a runs `python3 -I - lib` (the stage-2 program plus its own): faults there end in a deny too, and
-# the stage-2 double above (exactly `-I -`) never touches it, so the two sets of tests stay independent
+# the stage-2 double above (`-I -` and `-I - join`) never touches it, so the two sets of tests stay independent
 cat > "$FAULT_DIR/python3" <<'SH'
 #!/bin/sh
 if [ "$#" -eq 3 ] && [ "$1" = "-I" ] && [ "$2" = "-" ] && [ "$3" = "lib" ]; then
