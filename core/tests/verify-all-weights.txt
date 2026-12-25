@@ -6,11 +6,13 @@
 # Source: the `PASS <label> (Ns)` lines of GitHub Actions run 51703471663 (ubuntu-latest, 4 shards,
 # --jobs 4), 2026-12-25. Exception: pre-tool-guard-test.sh and log-origin-test.sh run the guard
 # battery in parts that use every core, so they are weighted by CPU cost (600), not wall seconds.
+# continuity-performance-test.sh is one long single-process check that sets its shard's wall time
+# (200-330 s), so it is weighted 600 too: that keeps its shard's other work, and contention, low.
 # Re-measure when a battery grows or shrinks materially; a stale weight only costs shard balance,
 # never correctness (every check still runs in exactly one shard).
 log-origin-test.sh 600
 pre-tool-guard-test.sh 600
-continuity-performance-test.sh 260
+continuity-performance-test.sh 600
 risk-area-config-test.sh 109
 risk-area-wiring-test.sh 99
 setup-doctor-test.sh 70
