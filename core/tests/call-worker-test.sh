@@ -1438,12 +1438,12 @@ cwx "$REG7" solo AGENT_WORKER_YES=1; rc=$?
 # 13g. readonly roles: --sandbox read-only on codex, ahead of args_extra; clashes are config errors
 xai_reset
 cwx "$REG7" rev AGENT_WORKER_YES=1 AGENT_AUTHOR_VENDOR=anthropic >/dev/null
-[[ "$(lastcall codex)" == "exec --profile deep --sandbox read-only --skip-git-repo-check" ]] \
-    && ok "readonly — codex argv is cmd + tier args + sandbox + skip-git-repo-check (no positional prompt)" \
+[[ "$(lastcall codex)" == "exec --profile deep --sandbox read-only -c skills.include_instructions=false --skip-git-repo-check" ]] \
+    && ok "readonly — codex argv is cmd + tier args + sandbox + skill list off + skip-git-repo-check (no positional prompt)" \
     || bad "readonly argv" "got=[$(lastcall codex)]"
 xai_reset
 cwx "$REG7" ro-extra AGENT_WORKER_YES=1 >/dev/null
-[[ "$(lastcall codex)" == "exec --profile deep --sandbox read-only --skip-git-repo-check" ]] \
+[[ "$(lastcall codex)" == "exec --profile deep --sandbox read-only -c skills.include_instructions=false --skip-git-repo-check" ]] \
     && [[ "$(grep -c -x -e '--skip-git-repo-check' "$MARKERS/codex.argvlines")" == 1 ]] \
     && ok "readonly — the sandbox flag sits ahead of the role's args_extra; its own skip flag is not doubled" \
     || bad "readonly order" "got=[$(lastcall codex)]"
@@ -1454,7 +1454,7 @@ cwx "$REG7" solo AGENT_WORKER_YES=1 >/dev/null
     || bad "readonly control" "got=[$(lastcall codex)]"
 xai_reset
 cwx "$REG7" ro-gem AGENT_WORKER_YES=1; rc=$?
-if [[ $rc -eq 0 && "$(ncalls gemini)" == 1 ]] && ! grep -q -- '--sandbox' "$MARKERS/gemini.calls"; then
+if [[ $rc -eq 0 && "$(ncalls gemini)" == 1 ]] && ! grep -q -e '--sandbox' -e 'skills\.' "$MARKERS/gemini.calls"; then
     ok "readonly — a non-codex CLI is left alone (it carries its own restriction)"
 else
     bad "readonly on gemini" "rc=$rc got=[$(lastcall gemini)]"
@@ -1511,7 +1511,7 @@ cwx "$REG7" rev AGENT_WORKER_YES=1 REC_STUB_EXIT=1 >/dev/null; rc=$?
 # codex fails (stub exits 1 for every CLI), so the claude fallback runs too
 if [[ "$(ncalls codex)" -ge 1 && "$(ncalls claude)" -ge 1 ]] \
    && ! grep -q -F -e "$PRE" "$MARKERS/claude.argvlines" "$MARKERS/claude.stdin" \
-   && ! grep -q -e '--sandbox' -e '--skip-git-repo-check' "$MARKERS/claude.argvlines" \
+   && ! grep -q -e '--sandbox' -e 'skills\.' -e '--skip-git-repo-check' "$MARKERS/claude.argvlines" \
    && [[ "$(cat "$MARKERS/claude.stdin")" == "sample prompt" ]]; then
     ok "fallback claude — no preamble, no codex flags, stdin is the caller's prompt"
 else
@@ -1562,7 +1562,8 @@ for r in ro-tier ro-cmd; do
     xai_reset
     cwx "$REG8" "$r" AGENT_WORKER_YES=1 >/dev/null; rc=$?
     if [[ $rc -eq 0 && "$(grep -c -x -e '--skip-git-repo-check' "$MARKERS/codex.argvlines")" == 1 ]] \
-       && grep -q -x -e '--sandbox' "$MARKERS/codex.argvlines"; then
+       && grep -q -x -e '--sandbox' "$MARKERS/codex.argvlines" \
+       && grep -q -x -e 'skills.include_instructions=false' "$MARKERS/codex.argvlines"; then
         ok "skip flag already in the backend ($r) — recorded argv holds it exactly once"
     else
         bad "skip flag doubled [$r]" "rc=$rc argv=[$(tr '\n' ' ' < "$MARKERS/codex.argvlines" 2>/dev/null)]"
@@ -1584,7 +1585,7 @@ xai_reset
 cwx - cross-review AGENT_WORKER_YES=1 AGENT_AUTHOR_VENDOR=anthropic; rc=$?
 cap="$(newest_cap)"
 if [[ $rc -eq 0 && "$(ncalls claude)" == 0 && "$(sed -n 1p "$MARKERS/codex.calls")" == "login status" \
-      && "$(lastcall codex)" == "exec --profile deep --sandbox read-only --skip-git-repo-check" ]] \
+      && "$(lastcall codex)" == "exec --profile deep --sandbox read-only -c skills.include_instructions=false --skip-git-repo-check" ]] \
    && grep -q "^backend: codex$" "$cap" \
    && row_is '.role == "cross-review" and .vendor == "openai" and .author_vendor == "anthropic"'; then
     ok "shipped cross-review, author anthropic — codex (read-only sandbox) reviews, claude untouched"
@@ -1615,7 +1616,7 @@ else
 fi
 xai_reset
 cwx - second-opinion-review AGENT_WORKER_YES=1; rc=$?
-[[ $rc -eq 0 && "$(lastcall codex)" == "exec --profile deep --sandbox read-only --skip-git-repo-check" ]] \
+[[ $rc -eq 0 && "$(lastcall codex)" == "exec --profile deep --sandbox read-only -c skills.include_instructions=false --skip-git-repo-check" ]] \
     && ok "shipped second-opinion-review — read-only sandbox" || bad "shipped second-opinion-review" "rc=$rc got=[$(lastcall codex)]"
 xai_reset
 cwx - implementer AGENT_WORKER_YES=1; rc=$?

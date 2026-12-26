@@ -46,10 +46,10 @@
 # assumed: an `echo` via run_command ran headless with no allow rule (README "Worker
 # threat model (drift from 1.1.14)"). The controls that hold are (a) the OS
 # sandbox-exec profile below (deny-write outside WORK_DIR and the agy state dir, with
-# the hook/plugin config paths carved back out; deny-read of credential stores;
-# network stays open), (b) a workspace deny plugin written into WORK_DIR before agy
-# starts — a static tool-allowlist hook (PreToolUse matcher ".*", no env or adapter
-# dependence) — and (c) the ban on --dangerously-skip-permissions. A code review needs
+# the hook/plugin config paths carved back out; deny-read of credential stores and of the
+# user-level skill folders; network stays open), (b) a workspace deny plugin written into
+# WORK_DIR before agy starts — a static tool-allowlist hook (PreToolUse matcher ".*", no env
+# or adapter dependence) — and (c) the ban on --dangerously-skip-permissions. A code review needs
 # neither write nor exec nor any other tool (it reads the diff from the prompt and emits
 # findings text), so in the default review mode the hook denies EVERY tool call, local
 # reads and web search included (measured on agy 1.5.2, 2026-11-07: a hook deny does not
@@ -523,11 +523,32 @@ if command -v sandbox-exec >/dev/null 2>&1; then
             SB_OTHER_AGY+=" (subpath \"$d_rp\")"
         fi
     done
+    # agy sends the name, description and path of every user-level skill with each request. The
+    # deny plugin refuses the tools that would open one, and the texts are written for the user's
+    # own sessions (names, business details, project names). agy documents no switch for the list
+    # (docs/skills, docs/cli/headless, read 2026-12-26), so every user-level place it reads skills
+    # from is unreadable here: four folders, the skills.json that lists more, and the skills/ of
+    # each plugin (the plugin itself still loads, hooks included). The skills built into agy stay.
+    # A linked place is denied under its real path too.
+    SB_SKILLS=""
+    for d in "$STATE_BASE/.agents/skills" "$STATE_BASE/.gemini/skills" \
+             "$STATE_BASE/.gemini/antigravity-cli/skills" "$STATE_BASE/.gemini/config/skills" \
+             "$STATE_BASE/.gemini/config/skills.json" "$STATE_BASE"/.gemini/config/plugins/*/skills; do
+        [[ "$d" != *'/plugins/*/skills' ]] || continue  # an unmatched glob stays a literal pattern
+        d_rp="$d"
+        if [[ -e "$d" ]]; then rpath d_rp "$d" || sb_fail "python3 failed resolving $d — refusing" 2; fi
+        if scheme_unsafe "$d$d_rp"; then
+            sb_fail "$d or the folder it links to has a quote, parenthesis, backslash or control character in its path, so the skill list cannot be hidden — refusing" 8
+        fi
+        SB_SKILLS+=" (subpath \"$d\") (subpath \"$d_rp\")"
+    done
     SBPROF='(version 1)(allow default)
 (deny file-write*)
 (allow file-write* (subpath "'"$WORK_DIR"'") (subpath "'"$STATE_BASE"'/.gemini") (subpath "'"$STATE_BASE"'/.antigravity") (subpath "/dev"))
 (deny file-write* (literal "'"$STATE_BASE"'/.gemini/config/hooks.json") (subpath "'"$STATE_BASE"'/.gemini/config/plugins") (literal "'"$STATE_BASE"'/.gemini/settings.json"))
 (deny file-read* (subpath "'"$HOME"'/.ssh") (subpath "'"$HOME"'/.aws") (subpath "'"$HOME"'/.config") (subpath "'"$HOME"'/.codex") (subpath "'"$HOME"'/.grok"))'
+    SBPROF+="
+(deny file-read*$SB_SKILLS)"
     if [[ -n "$SB_OTHER_AGY" ]]; then
         SBPROF+="
 (deny file-read*$SB_OTHER_AGY)"

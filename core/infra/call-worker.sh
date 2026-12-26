@@ -112,12 +112,13 @@
 #     secret-content-scan.py LEDGER_FILES); the appends here are not agent commands.
 #   - The worker (and its preflight probe) runs with AGENT_LANE=<role> in its environment,
 #     so a vendor CLI's own session start/stop hooks can tell a dispatched lane from a
-#     person's session. A role with "readonly": true gets `--sandbox read-only` and (unless
-#     cmd, tier args or args_extra already has it) `--skip-git-repo-check` on a codex CLI,
-#     ahead of the role's args_extra, plus a fixed isolation preamble leading the lane's stdin
-#     (a per-call copy: preamble, blank line, original prompt; no positional prompt). Any
-#     other sandbox argument in that argv is a registry error (exit 2), because codex lets a
-#     later flag win.
+#     person's session. A role with "readonly": true gets `--sandbox read-only`,
+#     `-c skills.include_instructions=false` (codex otherwise sends its list of installed
+#     skills with every request) and (unless cmd, tier args or args_extra already has it)
+#     `--skip-git-repo-check` on a codex CLI, ahead of the role's args_extra, plus a fixed
+#     isolation preamble leading the lane's stdin (a per-call copy: preamble, blank line,
+#     original prompt; no positional prompt). Any other sandbox argument in that argv is a
+#     registry error (exit 2), because codex lets a later flag win.
 #   - AGENT_WORKER_DISABLE="<name>[,<name>...]" (comma/whitespace/newline
 #     separated) refuses the named backends —
 #     a name is a backend ("gemini") or a vendor ("google" = every backend with
@@ -620,6 +621,10 @@ run_backend() {
             return 64
         fi
         cmd+=(--sandbox read-only)
+        # codex puts the name, description and path of every installed skill in front of the
+        # prompt. Those texts are written for the user's own sessions (names, business details,
+        # project names) and a review needs none of them, so this lane does not send the list.
+        cmd+=(-c skills.include_instructions=false)
         # The sandbox makes codex's git-repo check pointless, and a gate may dispatch from an
         # empty folder. codex rejects the flag twice, so skip it when cmd, tier args or
         # args_extra carry it.

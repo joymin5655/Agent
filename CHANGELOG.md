@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.5] - 2026-12-26
+
+### Security
+- A review lane no longer sends the user's list of installed skills to the other company. codex and
+  agy put the name, description and path of every skill in front of each request, and those texts,
+  written for the user's own sessions, can hold names, business details or project names.
+  `call-worker.sh` runs read-only codex roles with `-c skills.include_instructions=false`, and the
+  model check of `codex-models.py apply` does the same. `antigravity-worker.sh` makes the
+  user-level places agy reads skills from unreadable, because agy documents no switch for the list;
+  the places are in `adapters/antigravity/README.md` "Skill list". Writing roles keep the list.
+  What still goes along is in `docs/model-routing.md`. The agy worker runs from the checkout or path
+  on `PATH`, not from the plugin: update that copy as well.
+
 ## [0.16.4] - 2026-12-26
 
 ### Added

@@ -438,7 +438,7 @@ for auth in apikey keyring; do
 done
 
 echo
-echo "=== (k) sandbox profile: hook / plugin config is not writable; other ~/.gemini state is ==="
+echo "=== (k) sandbox profile: hook / plugin config is not writable; other ~/.gemini state is; skill folders are not readable ==="
 PROFILE_REC="$TMP/profile.sb"; rm -f "$PROFILE_REC"
 # physical path: the sandbox matches real paths, and /var is a symlink to /private/var on macOS
 SBHOME="$(cd "$TMP" && pwd -P)/sbhome"; rm -rf "$SBHOME"
@@ -446,6 +446,16 @@ mkdir -p "$SBHOME/.gemini/config/plugins/agent-harness" "$SBHOME/.gemini/tmp" "$
 printf 'ORIGINAL\n' > "$SBHOME/.gemini/config/hooks.json"
 printf 'ORIGINAL\n' > "$SBHOME/.gemini/config/plugins/agent-harness/hooks.json"
 printf 'ORIGINAL\n' > "$SBHOME/.gemini/settings.json"
+# user-level skill folders (one of them linked from elsewhere, one inside a plugin), the file that
+# lists more of them, agy's built-in skills, the user's guide
+SKILL_DIRS=(.agents/skills .gemini/skills .gemini/antigravity-cli/skills .gemini/config/skills)
+SB_SKILL_DIRS=("${SKILL_DIRS[@]}" .gemini/config/plugins/agent-harness/skills)
+mkdir -p "$SBHOME/linked-skills" "$SBHOME/.gemini/antigravity-cli/builtin/skills/own"
+ln -s "$SBHOME/linked-skills" "$SBHOME/.gemini/skills"
+for d in "${SB_SKILL_DIRS[@]}"; do mkdir -p "$SBHOME/$d/mine"; printf 'PERSONAL\n' > "$SBHOME/$d/mine/SKILL.md"; done
+printf 'DECLARED\n' > "$SBHOME/.gemini/config/skills.json"
+printf 'BUILTIN\n' > "$SBHOME/.gemini/antigravity-cli/builtin/skills/own/SKILL.md"
+printf 'GUIDE\n' > "$SBHOME/.gemini/AGENTS.md"
 printf 'x' | PROFILE_REC="$PROFILE_REC" HOME="$SBHOME" ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --tier mid >/dev/null 2>&1
 check "profile-captured-exits-0" 0 $?
 if [[ ! -s "$PROFILE_REC" ]]; then
@@ -464,6 +474,18 @@ else
   sb_write "$SBHOME/.gemini/tmp/x";                                      check "sandbox-still-allows-agy-state-write" 0 $?
   sb_write "$SBHOME/.gemini/antigravity-cli/state";                      check "sandbox-still-allows-agy-cli-dir-write" 0 $?
   sb_write "$SBHOME/outside.txt";                                        check "sandbox-blocks-write-outside-allowlist" 1 $?
+  # agy lists every skill it can find, so a skill folder must be neither listable nor readable
+  sb_run() { /usr/bin/sandbox-exec -p "$(cat "$PROFILE_REC")" "$@" >/dev/null 2>&1; }
+  for d in "${SB_SKILL_DIRS[@]}"; do
+    sb_run /bin/ls "$SBHOME/$d/";                                        check "sandbox-cannot-list-user-skills[$d]" 1 $?
+    sb_run /bin/cat "$SBHOME/$d/mine/SKILL.md";                          check "sandbox-cannot-read-user-skill[$d]" 1 $?
+  done
+  sb_run /bin/cat "$SBHOME/.gemini/config/skills.json";                  check "sandbox-cannot-read-declared-skill-list" 1 $?
+  sb_run /bin/cat "$SBHOME/linked-skills/mine/SKILL.md";                 check "sandbox-cannot-read-linked-skill-target" 1 $?
+  sb_run /bin/cat "$SBHOME/.gemini/antigravity-cli/builtin/skills/own/SKILL.md"; check "sandbox-still-reads-built-in-skill" 0 $?
+  sb_run /bin/cat "$SBHOME/.gemini/AGENTS.md";                           check "sandbox-still-reads-user-guide" 0 $?
+  sb_run /bin/cat "$SBHOME/.gemini/config/hooks.json";                   check "sandbox-still-reads-hook-config" 0 $?
+  sb_run /bin/cat "$SBHOME/.gemini/config/plugins/agent-harness/hooks.json"; check "sandbox-still-reads-plugin-hooks" 0 $?
 fi
 
 echo
@@ -812,6 +834,8 @@ check_true "default-slot-model-from-real-home-tiers" grep -q -- '--model gemini-
 grep -qF '(deny process-exec' "$PROFILE_REC"; check "default-slot-profile-no-exec-deny" 1 $?
 grep -qF "(subpath \"$ACH/.gemini\")" "$PROFILE_REC"; check "default-slot-profile-writes-real-gemini" 0 $?
 grep -qF "(deny file-read* (subpath \"$ACH/.agy-other\") (subpath \"$ACH/.agy-second\"))" "$PROFILE_REC"; check "default-slot-profile-denies-every-agy-dir" 0 $?
+for d in "${SKILL_DIRS[@]}" .gemini/config/skills.json; do check_true "default-slot-profile-denies-skills[$d]" grep -qF "(subpath \"$ACH/$d\")" "$PROFILE_REC"; done
+grep -qF '/plugins/*' "$PROFILE_REC"; check "default-slot-profile-has-no-literal-glob" 1 $?
 
 echo
 echo "--- no account: only the new read deny is added ---"
@@ -830,7 +854,7 @@ grep -qF '(deny file-read*)' "$PROFILE_REC"; check "no-agy-dirs-profile-has-no-e
 echo
 echo "--- file slot: HOME for agy only, keyring tool and the default token are off limits ---"
 acct_home; acct_file "$ACC_OK"; mkdir "$ACH/.agy-other"
-mkdir -p "$ACH/.agy-second/.gemini" "$ACH/.agy-second/.antigravity"
+mkdir -p "$ACH/.agy-second/.gemini/config/plugins/p one/skills" "$ACH/.agy-second/.antigravity"
 acct_run second; rc=$?
 check "file-slot-exits-0" 0 "$rc"
 check_true "file-slot-agy-home-is-the-slot" grep -qx "HOME=$ACH/.agy-second" "$ENVREC"
@@ -846,6 +870,7 @@ check_true "file-slot-profile-denies-default-token" grep -qF "(deny file-read* (
 check_true "file-slot-profile-denies-other-agy-dir" grep -qF "(deny file-read* (subpath \"$ACH/.agy-other\"))" "$PROFILE_REC"
 grep -qF "(subpath \"$ACH/.agy-second\")" "$PROFILE_REC"; check "file-slot-profile-does-not-deny-own-slot" 1 $?
 check_true "file-slot-profile-keeps-secret-dir-denies-on-real-home" grep -qF "(subpath \"$ACH/.ssh\")" "$PROFILE_REC"
+for d in "${SKILL_DIRS[@]}" .gemini/config/skills.json ".gemini/config/plugins/p one/skills"; do check_true "file-slot-profile-denies-slot-skills[$d]" grep -qF "(subpath \"$ACH/.agy-second/$d\")" "$PROFILE_REC"; done
 check_true "file-slot-no-keychain-call" test ! -s "$SECREC"
 # the slot dir may start without .gemini / .antigravity
 acct_home; acct_file "$ACC_OK"
@@ -916,6 +941,13 @@ acct_home; acct_file "$ACC_OK"; : > "$TMP/nl-token"$'\n'
 mkdir -p "$ACH/.gemini/antigravity-cli"
 ln -s "$TMP/nl-token"$'\n' "$ACH/.gemini/antigravity-cli/antigravity-oauth-token"
 acct_run second; rc=$?; acct_refused "default-token-realpath-ends-in-newline" 8 "$rc"
+# a skill place that cannot be named in the profile stops the run and is named in the message
+acct_home; acct_file "$ACC_OK"; mkdir -p "$TMP/cloud (me)/skills" "$ACH/.agents"
+ln -s "$TMP/cloud (me)/skills" "$ACH/.agents/skills"
+acct_run ""; rc=$?; acct_refused "skill-dir-realpath-with-paren" 8 "$rc"
+check_true "skill-dir-refusal-names-the-place" grep -qF "$ACH/.agents/skills" "$TMP/acct.err"
+acct_home; acct_file "$ACC_OK"; mkdir -p "$ACH/.gemini/config/plugins/a\"b/skills"
+acct_run ""; rc=$?; acct_refused "plugin-skill-dir-with-quote" 8 "$rc"
 printf 'x' | HOME=$'/tmp/x\ny' ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --tier mid >/dev/null 2>&1
 check "control-char-home-refuses-8" 8 $?
 
