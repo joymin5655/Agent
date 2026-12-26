@@ -177,8 +177,9 @@ The choice is guaranteed only through `call-worker.sh`. A worker started directl
 `AGENT_WORKER_ACCOUNT` (still limited to the accounts the owner listed).
 
 `python3` is required when an account is set (the accounts file is read with it) and, where
-`sandbox-exec` builds the profile, whenever any `~/.agy-*` exists (the read-deny rule below
-resolves real paths with it). Without it the worker exits 2 before agy starts.
+`sandbox-exec` builds the profile, whenever any `~/.agy-*` or any user-level skill place ("Skill
+list" below) exists (the read-deny rules resolve real paths with it). Without it the worker exits 2
+before agy starts.
 
 **What the worker checks** before agy starts (every failure exits 2, nothing is created):
 
@@ -358,7 +359,8 @@ to worker runs because the worker uses the real HOME, and what a run with no hoo
 for other commands. So "fail-closed by default" is not assumed. The controls that hold are:
 
 1. the OS `sandbox-exec` profile: deny-write outside the scratch directory and agy's state dir,
-   deny-read of credential stores. Inside the writable `~/.gemini` it now also denies writes to
+   deny-read of credential stores and of the user-level skill folders ("Skill list" below).
+   Inside the writable `~/.gemini` it now also denies writes to
    `config/hooks.json`, `config/plugins/` and `settings.json`, so a prompt-injected command
    cannot plant or replace a hook that would later run unsandboxed in your interactive agy
    (`antigravity-cli/settings.json` stays writable because agy rewrites it itself). It does **not**
@@ -368,6 +370,28 @@ for other commands. So "fail-closed by default" is not assumed. The controls tha
    baked into it when the file was written), plus the adapter's worker-mode deny
    (`AGENT_ANTIGRAVITY_WORKER=1`), which depends on the variable reaching the hook (unmeasured);
 3. `--dangerously-skip-permissions` stays forbidden.
+
+### Skill list
+
+agy puts the name, description and path of every skill it finds into the system text of each
+request. Those descriptions are written for the user's own sessions and can hold names, business
+details or project names, and a worker run has no tool left to open a skill with. agy documents no
+switch for the list (docs/skills and docs/cli/headless, read 2026-12-26), so the sandbox makes the
+user-level places it reads skills from unreadable, each under its real path too: `.agents/skills`,
+`.gemini/skills`, `.gemini/antigravity-cli/skills`, `.gemini/config/skills`,
+`.gemini/config/skills.json` and `.gemini/config/plugins/<name>/skills` in the run's HOME. agy's
+built-in skills, the user's guide (`.gemini/AGENTS.md`) and the hook and plugin config stay
+readable. If one of these places is, or links to, a path with a quote, parenthesis, backslash or
+control character, or links to a folder that holds the run's own work folder, the run stops with
+exit 8 and names the place. Through `call-worker.sh` only a failed preflight shows; run
+`antigravity-preflight` by hand to read the reason.
+
+Measured on agy 1.6.4, 2026-12-26. Default slot: the system text went from 61,641 characters with
+82 user-level skills to 25,633 with none, and the run answered normally. Throwaway HOME: with its
+`skills/` unreadable a plugin still loads and keeps its hook (`agy plugin list`). Not covered: a run
+without the sandbox (`ANTIGRAVITY_WORKER_ALLOW_UNSANDBOXED=1`), the skills of a plugin registered
+from another folder in `plugins.json`, and the file paths in agy's own text, which carry the login
+name of the machine.
 
 ### Tool allowlist hook (review vs `--web`)
 

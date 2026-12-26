@@ -416,10 +416,11 @@ shared blind spot doesn't survive review.
   the built-in tools to Read, Grep and Glob, and `--strict-mcp-config` with no
   `--mcp-config` loads no MCP server. The subscription login still works with this set;
   `--bare` does not read it and is not used. Review roles carry `"readonly": true`, which
-  gives a codex backend `--sandbox read-only` and `--skip-git-repo-check` (unless the
-  backend's cmd, tier args or the role's own args carry it) ahead of the role's own args,
-  and a fixed one-line isolation preamble leading the lane's stdin (a per-call copy:
-  preamble, blank line, original prompt; no positional prompt); a sandbox argument of the
+  gives a codex backend `--sandbox read-only`, `-c skills.include_instructions=false` and
+  `--skip-git-repo-check` (unless the backend's cmd, tier args or the role's own args carry
+  it) ahead of the role's own args, and a fixed one-line isolation preamble leading the
+  lane's stdin (a per-call copy: preamble, blank line, original prompt; no positional
+  prompt); a sandbox argument of the
   role's own, in any spelling (`-s`, `--sandbox[=…]`, `-c sandbox_mode=…`,
   `--config=sandbox_mode=…`, `-csandbox_mode=…`), is a registry error (exit 2). The worker,
   and its preflight, get `AGENT_LANE=<role>` in their environment. Captures and ledger
@@ -429,6 +430,20 @@ shared blind spot doesn't survive review.
     A planted instruction in the reviewed repository can get secret file contents into a
     capture (true of the codex review lanes before this change too). Treat a capture as
     untrusted data and never copy its contents anywhere else as is.
+  - What goes out beside the prompt: codex and agy put the name, description and path of every
+    installed skill in front of each request. Those texts are written for the user's own
+    sessions and can hold names, business details or project names, so a read-only codex role
+    runs with `skills.include_instructions=false` (one review sent 32,998 characters less,
+    codex 0.180.0, 2026-12-26; a role that needs the list can set it back to `true` in its
+    `args_extra`, the later value wins), and the agy worker cannot read the user-level skill
+    folders (`adapters/antigravity/README.md` "Skill list"). The one-line model check of
+    `codex-models.py apply` leaves the list out too. Still sent: the user's global guide (codex's
+    global `AGENTS.md`, agy's `~/.gemini/AGENTS.md`; neither CLI documents a switch for it), the
+    `AGENTS.md` files of the folder a codex lane runs in, and file paths, which can carry the
+    login name of the machine. For agy also the skills of a plugin registered from another folder
+    in `plugins.json`, and everything in a run without the sandbox. A writing role such as
+    `implementer` keeps the list, because it may need a skill. So keep personal details out of
+    skill descriptions and global guides.
 - **Consumption**: `/verify-completion --second-opinion` attaches the capture
   as evidence input to the semantic judge; the gate logic itself is unchanged
   (a second opinion informs the verdict, it never replaces the judge).

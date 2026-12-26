@@ -136,8 +136,9 @@ bak=("$CH"/deep.config.toml.bak-*)
 if [[ $rc -eq 0 && "$(cat "$CH/deep.config.toml")" == "$exp" ]] \
    && [[ -f "${bak[0]}" ]] && cmp -s "${bak[0]}" "$WORK/deep.before" \
    && [[ "$(wc -l < "$PROBES" | tr -d ' ')" == "1" ]] \
-   && grep -q -- "-m gpt-6.1-sol" "$PROBES" && grep -q -- "-s read-only" "$PROBES"; then
-    ok "apply — probe passed, only the model line rewritten, backup identical to original"
+   && grep -q -- "-m gpt-6.1-sol" "$PROBES" && grep -q -- "-s read-only" "$PROBES" \
+   && grep -q -- "-c skills.include_instructions=false" "$PROBES"; then
+    ok "apply — probe passed (no skill list sent), only the model line rewritten, backup identical to original"
 else bad "apply success" "rc=$rc probes=$(cat "$PROBES") $(head -3 "$WORK/err")"; fi
 
 # second apply the same day must not clobber the existing backup

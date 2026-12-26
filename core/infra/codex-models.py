@@ -239,7 +239,9 @@ def probe(model: str) -> str:
     usage limit says nothing about it and must not be remembered against it.
     """
     cmd = ["codex", "exec", "--skip-git-repo-check", "-s", "read-only", "-m", model,
-           "-c", "model_reasoning_effort=low", "Reply with exactly: OK"]
+           "-c", "model_reasoning_effort=low",
+           "-c", "skills.include_instructions=false",  # a check has no use for the user's skill list
+           "Reply with exactly: OK"]
     with tempfile.TemporaryDirectory() as cwd:
         try:
             proc = subprocess.run(cmd, cwd=cwd, stdin=subprocess.DEVNULL, capture_output=True,
