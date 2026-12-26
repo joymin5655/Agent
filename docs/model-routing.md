@@ -437,11 +437,13 @@ shared blind spot doesn't survive review.
     codex 0.180.0, 2026-12-26; a role that needs the list can set it back to `true` in its
     `args_extra`, the later value wins), and the agy worker cannot read the user-level skill
     folders (`adapters/antigravity/README.md` "Skill list"). The one-line model check of
-    `codex-models.py apply` leaves the list out too. Still sent: codex's global
-    `AGENTS.md` (codex documents no switch for it), the `AGENTS.md` files of the folder the lane
-    runs in, and file paths, which can carry the login name of the machine. A writing role such as
+    `codex-models.py apply` leaves the list out too. Still sent: the user's global guide (codex's
+    global `AGENTS.md`, agy's `~/.gemini/AGENTS.md`; neither CLI documents a switch for it), the
+    `AGENTS.md` files of the folder a codex lane runs in, and file paths, which can carry the
+    login name of the machine. For agy also the skills of a plugin registered from another folder
+    in `plugins.json`, and everything in a run without the sandbox. A writing role such as
     `implementer` keeps the list, because it may need a skill. So keep personal details out of
-    skill descriptions.
+    skill descriptions and global guides.
 - **Consumption**: `/verify-completion --second-opinion` attaches the capture
   as evidence input to the semantic judge; the gate logic itself is unchanged
   (a second opinion informs the verdict, it never replaces the judge).

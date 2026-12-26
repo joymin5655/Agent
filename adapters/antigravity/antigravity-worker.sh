@@ -34,9 +34,9 @@
 # login in the slot, not in the keyring; it needs sandbox-exec (exit 7 without, whatever
 # ANTIGRAVITY_WORKER_ALLOW_UNSANDBOXED says) and refuses ANTIGRAVITY_AUTH=apikey. Every run
 # also loses read access to the other ~/.agy-* dirs (python3 is required when an account is
-# set, and for the sandbox profile whenever any ~/.agy-* exists). The choice is guaranteed only
-# through call-worker.sh: a worker started directly trusts AGENT_WORKER_ACCOUNT, still limited
-# to the listed accounts.
+# set, and for the sandbox profile whenever any ~/.agy-* or user-level skill place exists). The
+# choice is guaranteed only through call-worker.sh: a worker started directly trusts
+# AGENT_WORKER_ACCOUNT, still limited to the listed accounts.
 # An unusable accounts file, a bad or unlisted name or a bad slot dir exits 2 before agy starts.
 #
 # THREAT MODEL: the prompt carries an untrusted diff (an outside-contributor PR
@@ -529,7 +529,9 @@ if command -v sandbox-exec >/dev/null 2>&1; then
     # (docs/skills, docs/cli/headless, read 2026-12-26), so every user-level place it reads skills
     # from is unreadable here: four folders, the skills.json that lists more, and the skills/ of
     # each plugin (the plugin itself still loads, hooks included). The skills built into agy stay.
-    # A linked place is denied under its real path too.
+    # A linked place is denied under its real path too, unless that would hide this run's own
+    # work folder and the deny plugin in it.
+    WORK_RP="$(cd "$WORK_DIR" && pwd -P)" || sb_fail "cannot resolve the work folder — refusing" 2
     SB_SKILLS=""
     for d in "$STATE_BASE/.agents/skills" "$STATE_BASE/.gemini/skills" \
              "$STATE_BASE/.gemini/antigravity-cli/skills" "$STATE_BASE/.gemini/config/skills" \
@@ -539,6 +541,9 @@ if command -v sandbox-exec >/dev/null 2>&1; then
         if [[ -e "$d" ]]; then rpath d_rp "$d" || sb_fail "python3 failed resolving $d — refusing" 2; fi
         if scheme_unsafe "$d$d_rp"; then
             sb_fail "$d or the folder it links to has a quote, parenthesis, backslash or control character in its path, so the skill list cannot be hidden — refusing" 8
+        fi
+        if [[ "$WORK_RP/" == "${d_rp%/}"/* ]]; then
+            sb_fail "$d links to a folder that holds this run's work folder, so hiding it would hide the deny plugin too — refusing" 8
         fi
         SB_SKILLS+=" (subpath \"$d\") (subpath \"$d_rp\")"
     done

@@ -177,8 +177,9 @@ The choice is guaranteed only through `call-worker.sh`. A worker started directl
 `AGENT_WORKER_ACCOUNT` (still limited to the accounts the owner listed).
 
 `python3` is required when an account is set (the accounts file is read with it) and, where
-`sandbox-exec` builds the profile, whenever any `~/.agy-*` exists (the read-deny rule below
-resolves real paths with it). Without it the worker exits 2 before agy starts.
+`sandbox-exec` builds the profile, whenever any `~/.agy-*` or any user-level skill place ("Skill
+list" below) exists (the read-deny rules resolve real paths with it). Without it the worker exits 2
+before agy starts.
 
 **What the worker checks** before agy starts (every failure exits 2, nothing is created):
 
@@ -381,7 +382,9 @@ user-level places it reads skills from unreadable, each under its real path too:
 `.gemini/config/skills.json` and `.gemini/config/plugins/<name>/skills` in the run's HOME. agy's
 built-in skills, the user's guide (`.gemini/AGENTS.md`) and the hook and plugin config stay
 readable. If one of these places is, or links to, a path with a quote, parenthesis, backslash or
-control character, the run stops with exit 8 and names it.
+control character, or links to a folder that holds the run's own work folder, the run stops with
+exit 8 and names the place. Through `call-worker.sh` only a failed preflight shows; run
+`antigravity-preflight` by hand to read the reason.
 
 Measured on agy 1.6.4, 2026-12-26. Default slot: the system text went from 61,641 characters with
 82 user-level skills to 25,633 with none, and the run answered normally. Throwaway HOME: with its

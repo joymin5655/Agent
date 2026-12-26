@@ -948,6 +948,15 @@ acct_run ""; rc=$?; acct_refused "skill-dir-realpath-with-paren" 8 "$rc"
 check_true "skill-dir-refusal-names-the-place" grep -qF "$ACH/.agents/skills" "$TMP/acct.err"
 acct_home; acct_file "$ACC_OK"; mkdir -p "$ACH/.gemini/config/plugins/a\"b/skills"
 acct_run ""; rc=$?; acct_refused "plugin-skill-dir-with-quote" 8 "$rc"
+# a skill place linked to a folder above the work folder would hide the deny plugin: refused
+# (the worker's mktemp -d and this test's land side by side, so the parent of $TMP holds both)
+acct_home; acct_file "$ACC_OK"; mkdir -p "$ACH/.gemini"; ln -s "$(dirname "$TMP")" "$ACH/.gemini/skills"
+acct_run ""; rc=$?; acct_refused "skill-dir-above-work-dir" 8 "$rc"
+check_true "skill-dir-above-work-dir-says-why" grep -q "would hide the deny plugin" "$TMP/acct.err"
+# a dangling link hides nothing but its own path, and the run goes on
+acct_home; acct_file "$ACC_OK"; mkdir -p "$ACH/.agents"; ln -s "$TMP/no-such-dir" "$ACH/.agents/skills"
+acct_run ""; rc=$?; check "dangling-skill-link-exits-0" 0 "$rc"
+check_true "dangling-skill-link-still-denied" grep -qF "(subpath \"$ACH/.agents/skills\")" "$PROFILE_REC"
 printf 'x' | HOME=$'/tmp/x\ny' ANTIGRAVITY_TIERS_FILE="$TIERS" bash "$WORKER" --tier mid >/dev/null 2>&1
 check "control-char-home-refuses-8" 8 $?
 
