@@ -122,6 +122,18 @@ Session start/prompt events deliver bounded relevant state. Tool events update
 observations. Stop records an idle checkpoint. Stop and PreCompact can capture configured runtimes;
 PreCompact keeps the turn active and does not complete work or release ownership.
 
+An installed launcher sources `core/infra/continuity-launcher.sh`, whose header shows the
+four values to set. For Claude it ends a PostToolUse event of the Bash tool before Python
+starts, because Claude waits for the hook after every command. What that drops: the
+`last_seen_at` and `turn_state` refresh, the registration of a session whose folder moved
+to another checkout, and one diagnostic row. The next prompt, edit or Stop catches up, so a
+Claude session that only runs commands for over 30 minutes can show `freshness: stale`
+(liveness comes from the process; the ownership rules read that age only in days). A turn
+that starts without a prompt, such as a background task ending, stays `idle` until its first
+edit, which matters only to the same-process predecessor rule above. Shell events never
+recorded changed files. Codex shell events, and every event of a hook that calls
+`continuity.py` directly, are still observed.
+
 `notice_budget_seconds` (default `3.0`; finite, above 0, capped at 10) caps the start/prompt notice. The notice is computed by a separate worker process (one at a time, `notice-worker.lock`); the hook only waits on its output. Past the budget that turn gets no notice, `notice_budget_exceeded` is logged, and the worker keeps filling the cache so the next turn gets the notice from it. While a worker is still alive (for example stuck on an unplugged or stalled external volume) later turns log `notice_worker_busy` and get no notice, so notices stay missing until the volume answers again.
 
 A SessionStart hook starts `prune --auto` in the background at most once a day (the

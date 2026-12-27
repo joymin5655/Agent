@@ -599,5 +599,65 @@ class SlimNoticeTests(unittest.TestCase):
         self.assertIn("[View truncated", text)
 
 
+class LauncherTests(unittest.TestCase):
+    """An installed launcher sources continuity-launcher.sh; a stand-in interpreter shows what gets through."""
+
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve() / "with space"
+        self.root.mkdir()
+        self.calls = 0
+        python = self.root / "python"
+        python.write_text("""#!/bin/sh
+d=$(dirname "$0")
+echo started >> "$d/starts"
+printf '%s\\n' "$@" > "$d/args"
+printf '%s' "$PYTHONPYCACHEPREFIX" > "$d/cache"
+cat > "$d/stdin"
+""")
+        python.chmod(0o700)
+        self.launcher = self.root / "continuity"
+        self.launcher.write_text(f"""#!/bin/sh
+python='{python}'
+infra='{INFRA}'
+config='{self.root}/c.json'
+cache='{self.root}/pyc'
+. "$infra/continuity-launcher.sh"
+""")
+        self.launcher.chmod(0o700)
+
+    def started(self, *args: str, text: str = "") -> bool:
+        """Run the launcher; True when it started the interpreter."""
+        run = subprocess.run([str(self.launcher), *args], input=text, capture_output=True, text=True,
+                             timeout=30, check=False)
+        self.assertEqual((run.returncode, run.stdout, run.stderr), (0, "", ""))
+        starts = self.root / "starts"
+        before, self.calls = self.calls, len(starts.read_text().splitlines()) if starts.exists() else 0
+        return self.calls > before
+
+    def test_only_claude_post_shell_events_end_without_an_interpreter(self) -> None:
+        # A file body that quotes the skipped event, and characters a shell could expand.
+        body = '"hook_event_name":"PostToolUse","tool_name":"Bash" $HOME `id` $(id) \\n'
+        for runtime, event, tool, expected in (
+                ("claude", "PostToolUse", "Bash", False), ("claude", "PostToolUse", "Edit", True),
+                ("claude", "PreToolUse", "Edit", True), ("claude", "PreToolUse", "Bash", True),
+                ("claude", "Stop", "", True), ("codex", "PostToolUse", "Bash", True)):
+            with self.subTest(runtime=runtime, event=event, tool=tool):
+                text = json.dumps({"session_id": "s", "cwd": "/x", "hook_event_name": event, "tool_name": tool,
+                                   "tool_input": {"new_string": body}}, separators=(",", ":"))
+                self.assertEqual(self.started("hook", "--runtime", runtime, text=text), expected)
+                if expected:
+                    self.assertEqual((self.root / "stdin").read_text(), text + "\n")
+                    self.assertEqual((self.root / "args").read_text().splitlines(),
+                                     [str(INFRA / "continuity.py"), "--config", f"{self.root}/c.json",
+                                      "hook", "--runtime", runtime])
+
+    def test_other_commands_pass_through(self) -> None:
+        self.assertTrue(self.started("search", "two words"))
+        self.assertEqual((self.root / "args").read_text().splitlines()[-2:], ["search", "two words"])
+        self.assertEqual((self.root / "cache").read_text(), f"{self.root}/pyc")
+
+
 if __name__ == "__main__":
     unittest.main()
