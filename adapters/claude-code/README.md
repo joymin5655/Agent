@@ -61,7 +61,6 @@ The `settings.json.template` wires up:
 | PreToolUse | selected WebFetch and MCP tools | `secret-content-scan.py` |
 | PostToolUse | `ExitPlanMode\|Task\|Agent` | plan gate, supervisor, model-routing observer |
 | PostToolUse | `Bash` | circuit breaker, rubric commit observer |
-| PostToolUse | `Write\|Edit\|MultiEdit` | `r4-file-mutex-register.sh` |
 
 Claude runs all matching handlers in parallel. Registration order is not
 execution order; decision precedence supplies the safety ordering.
