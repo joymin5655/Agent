@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.6] - 2027-01-01
+
+### Added
+- `core/infra/continuity-launcher.sh`: the body of an installed continuity launcher, now tracked.
+  For Claude it ends the PostToolUse event of the Bash tool before Python starts, because Claude
+  waits for that hook after every command (#305). `docs/continuity.md` says what that event used
+  to record.
+
+### Fixed
+- A large edit no longer leaves a hook error from `r4-file-mutex-register.sh` in Claude Code.
+  `hooks/hooks.json` and `adapters/claude-code/settings.json.template` registered it for
+  PostToolUse `Write|Edit`, but the hook takes its mode as an argument and the Claude adapter
+  passes none. It exited at once without reading the event, so it never registered a file, and on a
+  large edit the adapter's write into the closed pipe ended with exit 141. The registration is
+  removed and the script stays. Codex and Antigravity pass no mode either, so the hook does nothing
+  there too, but they report no error and their registrations are unchanged. A shell install keeps
+  the old entry until `setup.sh --claude` rewrites `settings.json`.
+
 ## [0.16.5] - 2026-12-26
 
 ### Security

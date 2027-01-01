@@ -123,12 +123,6 @@
           { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/claude-code/adapter.sh\" verify-observer.py", "timeout": 15 },
           { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/claude-code/adapter.sh\" rubric-commit-judge.sh", "timeout": 150 }
         ]
-      },
-      {
-        "matcher": "Write|Edit",
-        "hooks": [
-          { "type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/adapters/claude-code/adapter.sh\" r4-file-mutex-register.sh", "timeout": 15 }
-        ]
       }
     ],
     "PostToolUseFailure": [

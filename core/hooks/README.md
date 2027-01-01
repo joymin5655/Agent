@@ -10,7 +10,7 @@ AI-agnostic hook implementations. Each script reads a canonical event JSON from 
 | `secret-content-scan.py` | PreToolUse (Write/Edit/MultiEdit + MCP write tools) | Secret bypass patterns in file content + MCP URL/query/content payloads; also denies Write/Edit of the review evidence ledgers (`reviews.jsonl`, `review-override.jsonl`) inside the workers/logs dirs, and of call-worker's writing-lane record `agent-author-vendors` wherever it sits |
 | `r4-mutex-check.sh` | PreToolUse (`Bash`, MCP tools) | Resource mutex — production-db, edge-function-deploy, production-deploy |
 | `r4-file-mutex-check.sh` | PreToolUse (Write/Edit/MultiEdit) | File-level mutex when another session is editing the same path |
-| `r4-file-mutex-register.sh` | SessionStart (`baseline`) + PostToolUse Bash (`commit`) | Register worktree-commit-changed files in lock file |
+| `r4-file-mutex-register.sh` | Not wired on Claude Code. Takes `baseline` (SessionStart) or `commit` (PostToolUse Bash) as an argument; the Codex and Antigravity adapters call it without one, so it does nothing there | Register worktree-commit-changed files in lock file |
 | `agent-session-start.sh` | SessionStart | Register session + GC stale entries + broadcast started + emit dashboard context |
 | `agent-session-heartbeat.sh` | UserPromptSubmit + PostToolUse | Heartbeat the active session to keep it fresh |
 | `context-mode-guard.sh` | PreToolUse (Context-Mode `ctx_execute*` tools) | Block Context-Mode plugin sandbox bypass of R4 / secrets |
